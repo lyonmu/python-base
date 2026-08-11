@@ -11,6 +11,7 @@ class ResponseCode(Enum):
     INTERNAL_ERROR = (100999, "internal server error")
     RESOURCE_NOT_CONFIGURED = (102001, "resource not configured")
     AGENT_NOT_FOUND = (110001, "agent not found")
+    AGENT_ALREADY_REGISTERED = (110002, "agent already registered")
     MCP_NOT_FOUND = (111001, "mcp not found")
     MCP_ALREADY_REGISTERED = (111002, "mcp already registered")
     SKILL_NOT_FOUND = (112001, "skill not found")
