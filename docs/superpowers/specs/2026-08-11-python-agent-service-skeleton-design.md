@@ -80,6 +80,28 @@ class 只用于封装状态、约束或生命周期，不把无状态逻辑强�
 
 不采用深继承、抽象工厂或隐藏式 service locator。
 
+## 中文注释规范
+
+关键类、关键函数和不直观的关键步骤必须提供准确、简洁的中文注释，帮助维护者在不阅读全部实现的情况下理解职责和设计原因。
+
+- 关键公开类使用中文 docstring 说明类的职责、生命周期和主要依赖。
+- 关键公开函数和方法使用中文 docstring 说明用途；当参数、返回值或异常语义不直观时，一并说明。
+- 配置来源合并、延迟初始化、资源关闭、异常到响应码映射、日志上下文绑定与清理、Agent 能力解析和 Subagent 委派等关键步骤使用中文行内注释解释设计原因或约束。
+- 注释重点说明“为什么这样做”和边界条件，不逐行翻译代码，不为简单赋值、明显分支或自解释代码添加冗余注释。
+- 技术标识符、API 名称和协议名称保留英文原文，中文注释应与实现同步更新，不保留失效描述。
+
+示例：
+
+```python
+class AgentOrchestrator:
+    """负责向预注册 Agent 委派任务，并维护父子任务的链路上下文。"""
+
+    async def dispatch(self, agent_name: str, task: AgentTask) -> AgentResult:
+        """调用指定 Agent，并将内部执行结果转换为稳定的领域结果。"""
+        # 在获取并发许可后再创建执行任务，避免排队任务提前占用模型连接。
+        ...
+```
+
 ## 配置设计
 
 配置由以下嵌套类组成：
@@ -287,6 +309,7 @@ AgentSpec 注册 → AgentFactory 解析配置和能力 → AgentOrchestrator �
 - Agent、MCP、Skill、Tool 的重复注册和缺失查找。
 - AgentFactory 的本地 Tool、MCP、Skill 引用解析。
 - AgentOrchestrator 的任务 ID、父子上下文和并发边界。
+- 关键类、函数和复杂流程具备符合规范的中文 docstring 或行内注释。
 
 验收命令：
 
@@ -306,3 +329,4 @@ poetry run python -m unittest discover -s tests
 - 资源只在首次使用时创建，并能在应用关闭时可靠释放。
 - 日志可通过请求和 Agent 委派标识关联完整调用链。
 - 预注册 Subagent 可以通过名称解析本地 Tools、MCP 和 Skills，而各模块保持独立可测试。
+- 关键实现具备准确、非冗余且与代码一致的中文注释。
