@@ -1,0 +1,25 @@
+from enum import Enum
+
+
+class ResponseCode(Enum):
+    """定义服务统一使用的业务码及默认消息。"""
+
+    SUCCESS = (100000, "success")
+    INVALID_REQUEST = (100001, "invalid request")
+    ROUTE_NOT_FOUND = (100002, "route not found")
+    METHOD_NOT_ALLOWED = (100003, "method not allowed")
+    INTERNAL_ERROR = (100999, "internal server error")
+    RESOURCE_NOT_CONFIGURED = (102001, "resource not configured")
+    AGENT_NOT_FOUND = (110001, "agent not found")
+    MCP_NOT_FOUND = (111001, "mcp not found")
+    SKILL_NOT_FOUND = (112001, "skill not found")
+    TOOL_NOT_FOUND = (113001, "tool not found")
+    ALERT_QUEUE_NOT_CONFIGURED = (114001, "alert queue not configured")
+    CHANNEL_NOT_FOUND = (115001, "channel not found")
+    WEBHOOK_SOURCE_NOT_FOUND = (116001, "webhook source not found")
+    RECORD_SUBMIT_FAILED = (117001, "record submit failed")
+
+    def __init__(self, code: int, message: str) -> None:
+        """保存业务码及其默认对外消息。"""
+        self.code = code
+        self.message = message
