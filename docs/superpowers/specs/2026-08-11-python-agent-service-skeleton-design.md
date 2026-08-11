@@ -7,6 +7,7 @@
 骨架需要满足以下要求：
 
 - 使用 FastAPI 构建 ASGI Web 应用，使用 Uvicorn 监听端口并运行该应用。
+- 使用 RESTful 风格的资源路径和 HTTP Method，并支持可配置统一前缀与显式 API 版本。
 - 明确区分 Router、API 和 Service 三层。
 - 使用 class 封装配置、资源生命周期、Agent 组装和注册表等有状态行为。
 - 提供 Redis、MySQL、SQLite 和结构化日志的进程级全局实例。
@@ -22,7 +23,7 @@
 
 ## 项目结构
 
-包名和目录名采用 Python 小写命名惯例。由于 `global` 是 Python 关键字，全局资源包命名为 `global_`。
+包名和目录名采用 Python 小写命名惯例。跨层公共契约和进程级基础资源统一放入 `common/`，不使用 `global` 或 `global_` 命名，避免关键字和职责歧义。
 
 ```text
 src/python_base/
@@ -31,24 +32,26 @@ src/python_base/
 ├── cli.py                     # CLI 启动入口
 ├── common/
 │   ├── codes.py               # 六位业务响应码
-│   └── exceptions.py          # 项目异常基类及通用异常
+│   ├── exceptions.py          # 项目异常基类及通用异常
+│   ├── ids.py                 # UUID4 ID 生成器
+│   ├── logging.py             # structlog 配置和公共 log
+│   └── resources.py           # Redis/数据库公共资源
 ├── config/
 │   ├── models.py              # 嵌套配置类
 │   └── loader.py              # 多来源配置加载
-├── global_/
-│   ├── ids.py                 # UUID4 ID 生成器
-│   ├── logging.py             # structlog 配置和全局 log
-│   └── resources.py           # Redis/数据库资源管理
 ├── router/
 │   ├── root.py                # 根路由装配
 │   ├── health.py              # 健康路由声明
-│   └── webhook.py             # Alert Webhook 路由声明
+│   └── v1/
+│       ├── root.py            # V1 路由聚合
+│       └── alerts.py          # POST /alerts
 ├── api/
 │   ├── response.py            # ApiResponse 泛型响应体
 │   ├── handlers.py            # 全局异常处理器
 │   ├── middleware.py          # 请求上下文中间件
 │   ├── health.py              # 健康 DTO 和 API 编排
-│   └── webhook.py             # Webhook DTO 和 API 编排
+│   └── v1/
+│       └── alerts.py          # V1 Alert DTO 和 API 编排
 ├── service/
 │   ├── health.py              # 健康检查业务逻辑
 │   └── alert.py               # Alert 接收与处理编排
@@ -133,6 +136,7 @@ class AgentOrchestrator:
 配置由以下嵌套类组成：
 
 - `AppSettings`：服务名、版本和运行环境。
+- `ApiSettings`：REST API 统一路由前缀。
 - `ServerSettings`：监听地址、端口和 Uvicorn 参数。
 - `LoggingSettings`：日志级别和渲染模式。
 - `RedisSettings`：启用状态和连接 URL。
@@ -154,6 +158,7 @@ CLI > 环境变量 > YAML > 代码默认值
 - `--config-file` 可指定其他 YAML 文件。
 - `PYTHON_BASE_CONFIG_FILE` 可通过环境变量指定 YAML 文件。
 - 普通环境变量使用 `PYTHON_BASE_` 前缀和 `__` 嵌套分隔符，例如 `PYTHON_BASE_REDIS__URL`。
+- REST API 前缀可通过 CLI、YAML 或 `PYTHON_BASE_API__ROUTE_PREFIX` 覆盖。
 - CLI 使用对应长参数覆盖最终配置。
 - 密码、Token 和含凭证的连接 URL 使用 `SecretStr`，不得出现在配置摘要、异常文本或日志中。
 - Redis 和 MySQL 默认禁用；SQLite 提供本地默认 URL。
@@ -206,7 +211,23 @@ Settings → Logging/Resources → Services → APIs → Router → FastAPI
 
 对象使用构造器显式传递依赖，例如 `HealthAPI(HealthService(...))`。初始骨架提供 `GET /health`，返回服务名、版本和运行状态，不探测外部资源。以后如有需要，单独增加 readiness 接口。
 
-Alert Webhook 同样遵守 Router → API → Service：Router 声明来源路径，API 校验 Webhook DTO，Service 通过来源适配器和标准化器生成标准 Alert，再交给 `AlertQueue`。只有 `enqueue()` 成功后才返回统一成功响应；未配置 Queue 或入队失败时返回 Alert 模块错误码，不能在未接收 Alert 的情况下返回成功。
+Alert 入站同样遵守 Router → API → Service：Router 声明资源路径，API 校验 Alert/Webhook DTO，Service 通过来源适配器和标准化器生成标准 Alert，再交给 `AlertQueue`。只有 `enqueue()` 成功后才返回统一成功响应；未配置 Queue 或入队失败时返回 Alert 模块错误码，不能在未接收 Alert 的情况下返回成功。
+
+## RESTful 路由与 API 版本
+
+业务 API 使用小写复数资源名，动作由 HTTP Method 表达，不使用 `/createAlert` 等动词路径。初始版本只挂载 V1：
+
+```text
+POST {route_prefix}/v1/alerts
+```
+
+`ApiSettings.route_prefix` 默认值为 `/api`，因此默认完整路径是 `POST /api/v1/alerts`。统一前缀必须以 `/` 开头，加载时规范化尾部 `/`，并且不得包含 `v1`、`v2` 等版本片段。
+
+`router/root.py` 在统一前缀下挂载 `router/v1/root.py`。`/v1` 由代码明确声明，不作为可随意修改的部署配置。出现不兼容接口变更时新增独立 `router/v2/` 和 `api/v2/`，同时挂载 `/v2`；不得让 V2 直接复用 V1 DTO 或在同一处理器中堆叠版本条件。
+
+`GET /health` 是运维探针，不属于业务 REST API，因此不使用统一前缀和版本。
+
+项目保留既定统一响应规则：所有应用生成的 JSON 响应使用 HTTP `200`，具体结果由六位业务码表达。Alert 入队成功返回 `100000`，响应中不增加 `data.status="accepted"`。因此这里的 RESTful 约束指资源路径、HTTP Method 和版本组织，不采用 REST 的 HTTP 状态码语义。
 
 ## 统一响应协议
 
@@ -397,6 +418,8 @@ Record 提交和 Channel 投递是两个独立的分析后旁路。Record 提交
 - 嵌套环境变量解析，以及密码和连接 URL 的脱敏。
 - Redis 和数据库的延迟初始化、单例复用与幂等关闭。
 - `ApiResponse` 泛型响应和六位响应码约束。
+- RESTful 资源路径、HTTP Method、统一路由前缀校验和 V1 挂载。
+- 默认 Alert 路径为 `POST /api/v1/alerts`，`GET /health` 不受业务前缀影响，未定义的 V2 路由不可访问。
 - 健康接口、未知路由、校验异常和未知异常均返回 HTTP `200` 及统一响应体。
 - UUID4 请求 ID 生成、合法上游 ID 沿用、非法 ID 替换和上下文清理。
 - 日志开发/生产渲染模式和关键上下文字段。
@@ -424,8 +447,10 @@ poetry run python -m unittest discover -s tests
 
 - `poetry install` 不需要新增依赖即可安装项目。
 - CLI、环境变量和 YAML 均可加载配置，并遵守既定优先级。
+- 跨层契约和进程级资源只通过 `common/` 暴露，项目中不存在 `global/` 或 `global_/` 包。
 - 应用在未配置 Redis、MySQL 和模型密钥时仍可启动。
 - `/health` 打通 Router、API、Service 三层并返回统一成功响应。
+- 业务接口使用可配置统一前缀、显式 V1 版本和 RESTful 资源路径；未来 V2 可通过独立 Router/API 包并行挂载。
 - FastAPI 与 Uvicorn 职责分离；应用可被 ASGI Server 导入，也可通过项目 CLI 启动监听。
 - 应用内 JSON 错误均以 HTTP `200` 和对应六位业务码返回。
 - 资源只在首次使用时创建，并能在应用关闭时可靠释放。
