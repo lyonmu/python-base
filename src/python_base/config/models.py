@@ -10,12 +10,16 @@ class FrozenSettingsModel(BaseModel):
 
 
 class AppInfoSettings(FrozenSettingsModel):
+    """定义应用标识与运行环境信息。"""
+
     name: str = "python-base"
     version: str = "0.1.0"
     environment: str = "development"
 
 
 class ApiSettings(FrozenSettingsModel):
+    """定义业务 API 的统一路由配置。"""
+
     route_prefix: str = "/api"
 
     @field_validator("route_prefix")
@@ -36,42 +40,58 @@ class ApiSettings(FrozenSettingsModel):
 
 
 class ServerSettings(FrozenSettingsModel):
+    """定义应用服务器的监听配置。"""
+
     host: str = "127.0.0.1"
     port: PositiveInt = 8000
 
 
 class LoggingSettings(FrozenSettingsModel):
+    """定义应用日志级别与输出格式。"""
+
     level: str = "DEBUG"
     json_output: bool = False
 
 
 class RedisSettings(FrozenSettingsModel):
+    """定义 Redis 功能开关与连接信息。"""
+
     enabled: bool = False
     url: SecretStr | None = None
 
 
 class DatabaseSettings(FrozenSettingsModel):
+    """定义数据库后端与连接信息。"""
+
     mysql_enabled: bool = False
     url: SecretStr | None = SecretStr("sqlite+aiosqlite:///./python_base.db")
 
 
 class AgentSettings(FrozenSettingsModel):
+    """定义 Agent 模型与执行限制。"""
+
     model_reference: str = ""
     timeout_seconds: PositiveFloat = 30.0
     max_concurrency: PositiveInt = 1
 
 
 class AlertSettings(FrozenSettingsModel):
+    """定义告警处理的超时与并发限制。"""
+
     timeout_seconds: PositiveFloat = 30.0
     max_concurrency: PositiveInt = 1
 
 
 class ChannelSettings(FrozenSettingsModel):
+    """定义渠道处理的超时与并发限制。"""
+
     timeout_seconds: PositiveFloat = 30.0
     max_concurrency: PositiveInt = 1
 
 
 class RecordSettings(FrozenSettingsModel):
+    """定义记录处理的超时与并发限制。"""
+
     timeout_seconds: PositiveFloat = 30.0
     max_concurrency: PositiveInt = 1
 
