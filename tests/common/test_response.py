@@ -64,6 +64,7 @@ class ResponseContractTest(unittest.TestCase):
             "MCP_NOT_FOUND": (111001, "mcp not found"),
             "SKILL_NOT_FOUND": (112001, "skill not found"),
             "TOOL_NOT_FOUND": (113001, "tool not found"),
+            "TOOL_ALREADY_REGISTERED": (113002, "tool already registered"),
             "ALERT_QUEUE_NOT_CONFIGURED": (114001, "alert queue not configured"),
             "CHANNEL_NOT_FOUND": (115001, "channel not found"),
             "WEBHOOK_SOURCE_NOT_FOUND": (116001, "webhook source not found"),
