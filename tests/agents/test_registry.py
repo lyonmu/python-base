@@ -1,6 +1,6 @@
 import inspect
 import unittest
-from datetime import UTC
+from datetime import UTC, datetime, timedelta, timezone
 
 from pydantic import ValidationError
 
@@ -93,6 +93,36 @@ class AgentContractTest(unittest.TestCase):
             AgentEvent(**(values | {"sequence": -1}))
         with self.assertRaises(ValidationError):
             AgentEvent(**(values | {"kind": "unknown"}))
+
+    def test_event_converts_aware_created_at_to_utc(self):
+        event = AgentEvent(
+            sequence=0,
+            kind="assistant",
+            role="assistant",
+            agent_id="analyzer",
+            content=None,
+            created_at=datetime(
+                2026,
+                8,
+                12,
+                16,
+                tzinfo=timezone(timedelta(hours=8)),
+            ),
+        )
+
+        self.assertEqual(event.created_at, datetime(2026, 8, 12, 8, tzinfo=UTC))
+        self.assertIs(event.created_at.tzinfo, UTC)
+
+    def test_event_rejects_naive_created_at(self):
+        with self.assertRaises(ValidationError):
+            AgentEvent(
+                sequence=0,
+                kind="assistant",
+                role="assistant",
+                agent_id="analyzer",
+                content=None,
+                created_at=datetime(2026, 8, 12, 8),
+            )
 
     def test_result_is_frozen_and_rejects_unknown_status(self):
         result = AgentResult(

@@ -2,7 +2,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class AgentSpec(BaseModel):
@@ -56,6 +56,14 @@ class AgentEvent(BaseModel):
     parent_agent_id: str | None = None
     content: Any
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("created_at")
+    @classmethod
+    def normalize_created_at(cls, value: datetime) -> datetime:
+        """拒绝无时区时间，并把有效时间统一转换为 UTC。"""
+        if value.utcoffset() is None:
+            raise ValueError("created_at must include timezone information")
+        return value.astimezone(UTC)
 
 
 AgentEventHandler = Callable[[AgentEvent], Awaitable[None]]
