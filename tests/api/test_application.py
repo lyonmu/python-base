@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
 from python_base.api.response import ApiResponse
@@ -75,6 +75,18 @@ class ApplicationTest(unittest.IsolatedAsyncioTestCase):
 
         self.assert_error_response(response, 100002, message="route not found")
 
+    async def test_documentation_routes_are_disabled_business_errors(self):
+        app = create_app(TEST_SETTINGS)
+
+        for path in ("/openapi.json", "/docs", "/redoc"):
+            with self.subTest(path=path):
+                response = await asgi_request(app, "GET", path)
+                self.assert_error_response(
+                    response,
+                    100002,
+                    message="route not found",
+                )
+
     async def test_method_not_allowed_is_business_error(self):
         response = await asgi_request(create_app(TEST_SETTINGS), "POST", "/health")
 
@@ -143,12 +155,20 @@ class ApplicationTest(unittest.IsolatedAsyncioTestCase):
         self.assert_error_response(old_prefix_response, 100002)
         self.assert_error_response(v2_response, 100002)
 
-    async def test_lifespan_closes_application_resources(self):
+    async def test_lifespan_configures_on_entry_and_closes_on_exit(self):
+        configure = Mock()
         close = AsyncMock()
-        with patch("python_base.main.resources.close", close):
+        with (
+            patch("python_base.main.resources.configure", configure),
+            patch("python_base.main.resources.close", close),
+        ):
             app = create_app(TEST_SETTINGS)
+            configure.assert_not_called()
+            close.assert_not_awaited()
+
             async with app.router.lifespan_context(app):
-                pass
+                configure.assert_called_once_with(TEST_SETTINGS)
+                close.assert_not_awaited()
 
         close.assert_awaited_once_with()
 

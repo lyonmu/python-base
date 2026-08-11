@@ -24,16 +24,21 @@ from python_base.service.health import HealthService
 def create_app(settings: AppSettings | None = None) -> FastAPI:
     app_settings = settings or get_settings()
     LoggingManager.configure(app_settings.logging)
-    resources.configure(app_settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        resources.configure(app_settings)
         try:
             yield
         finally:
             await resources.close()
 
-    app = FastAPI(lifespan=lifespan)
+    app = FastAPI(
+        lifespan=lifespan,
+        openapi_url=None,
+        docs_url=None,
+        redoc_url=None,
+    )
     app.add_middleware(RequestContextMiddleware)
     app.add_exception_handler(AppException, app_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
