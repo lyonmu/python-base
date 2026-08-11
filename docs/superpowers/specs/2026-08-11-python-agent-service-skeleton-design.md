@@ -12,11 +12,13 @@
 - 提供 Redis、MySQL、SQLite 和结构化日志的进程级全局实例。
 - 从 CLI、环境变量和 YAML 文件读取配置。
 - 为 AgentScope、预注册 Subagent、MCP、Skills 和本地 Tools 提供可扩展边界。
+- 为 Webhook 接收 Alert、异步排队、收敛、Agent 分析和 Channel 投递提供稳定边界。
+- 在分析完成后生成包含完整模型上下文的 Record，并异步交给后续存储或转发模块。
 - 所有应用生成的 JSON 响应使用统一响应体，HTTP 状态码固定为 `200`。
 
 ## 非目标
 
-本次不实现具体业务 Agent、模型调用、动态 Subagent、记忆系统、任务持久化、审批流、沙箱、重试策略、文件流、SSE 或 WebSocket。Redis 和数据库不会在应用启动时主动连接或执行健康探测。
+本次不实现具体业务 Agent、模型调用、动态 Subagent、记忆系统、任务持久化、审批流、沙箱、重试策略、文件流、SSE 或 WebSocket。也不实现具体 Webhook 厂商适配器、Alert Queue、收敛规则、Channel 发送器或 RecordSink。Redis 和数据库不会在应用启动时主动连接或执行健康探测。
 
 ## 项目结构
 
@@ -39,14 +41,17 @@ src/python_base/
 │   └── resources.py           # Redis/数据库资源管理
 ├── router/
 │   ├── root.py                # 根路由装配
-│   └── health.py              # 健康路由声明
+│   ├── health.py              # 健康路由声明
+│   └── webhook.py             # Alert Webhook 路由声明
 ├── api/
 │   ├── response.py            # ApiResponse 泛型响应体
 │   ├── handlers.py            # 全局异常处理器
 │   ├── middleware.py          # 请求上下文中间件
-│   └── health.py              # 健康 DTO 和 API 编排
+│   ├── health.py              # 健康 DTO 和 API 编排
+│   └── webhook.py             # Webhook DTO 和 API 编排
 ├── service/
-│   └── health.py              # 健康检查业务逻辑
+│   ├── health.py              # 健康检查业务逻辑
+│   └── alert.py               # Alert 接收与处理编排
 ├── agents/
 │   ├── models.py              # AgentSpec/Task/Result
 │   ├── registry.py            # AgentRegistry
@@ -58,9 +63,29 @@ src/python_base/
 ├── skills/
 │   ├── models.py
 │   └── registry.py            # SkillRegistry
-└── tools/
-    ├── models.py
-    └── registry.py            # ToolRegistry
+├── tools/
+│   ├── models.py
+│   └── registry.py            # ToolRegistry
+├── webhooks/
+│   ├── models.py              # 原始 Webhook 信封和来源
+│   ├── registry.py            # WebhookAdapterRegistry
+│   └── adapters.py            # 来源载荷转换边界
+├── alerts/
+│   ├── models.py              # 标准 Alert 和分析结果
+│   ├── normalizer.py          # Webhook 到标准 Alert 的转换
+│   ├── queue.py               # AlertQueue 协议
+│   ├── worker.py              # AlertWorker 消费边界
+│   ├── convergence.py         # AlertConverger 协议和直通实现
+│   └── pipeline.py            # 收敛、分析和后续旁路编排
+├── channels/
+│   ├── models.py              # ChannelSpec/Message/DeliveryResult
+│   ├── registry.py            # ChannelRegistry
+│   ├── routing.py             # ChannelRouter 策略边界
+│   └── dispatcher.py          # 多 Channel 投递编排
+└── records/
+    ├── models.py              # AnalysisRecord/ConversationEntry
+    ├── collector.py           # 完整模型上下文内存收集
+    └── sink.py                # RecordSink 异步提交协议
 ```
 
 测试目录按对应模块组织，不引入额外测试框架。
@@ -75,6 +100,7 @@ class 只用于封装状态、约束或生命周期，不把无状态逻辑强�
 - `ApplicationResources` 聚合资源并统一关闭，模块级只暴露一个 `resources` 实例。
 - `LoggingManager` 负责配置日志和上下文，全局暴露 `log: BoundLogger`。
 - Agent、MCP、Skill 和 Tool 使用各自的 Registry 类封装注册状态和唯一性约束。
+- Webhook、Alert、Channel 和 Record 使用独立模型与协议，避免入站格式、领域处理和出站基础设施互相耦合。
 - `AgentSpec`、`AgentTask` 和 `AgentResult` 使用不可变 Pydantic 模型表达边界数据。
 - 应用工厂和路由装配保持为普通函数。
 
@@ -86,7 +112,7 @@ class 只用于封装状态、约束或生命周期，不把无状态逻辑强�
 
 - 关键公开类使用中文 docstring 说明类的职责、生命周期和主要依赖。
 - 关键公开函数和方法使用中文 docstring 说明用途；当参数、返回值或异常语义不直观时，一并说明。
-- 配置来源合并、延迟初始化、资源关闭、异常到响应码映射、日志上下文绑定与清理、Agent 能力解析和 Subagent 委派等关键步骤使用中文行内注释解释设计原因或约束。
+- 配置来源合并、延迟初始化、资源关闭、异常到响应码映射、日志上下文绑定与清理、Alert 排队和收敛、Agent 能力解析、Subagent 委派、Channel 路由及 Record 旁路提交等关键步骤使用中文行内注释解释设计原因或约束。
 - 注释重点说明“为什么这样做”和边界条件，不逐行翻译代码，不为简单赋值、明显分支或自解释代码添加冗余注释。
 - 技术标识符、API 名称和协议名称保留英文原文，中文注释应与实现同步更新，不保留失效描述。
 
@@ -112,6 +138,9 @@ class AgentOrchestrator:
 - `RedisSettings`：启用状态和连接 URL。
 - `DatabaseSettings`：MySQL、SQLite URL 及连接池参数。
 - `AgentSettings`：模型配置引用、执行超时和最大并发数。
+- `AlertSettings`：Webhook 启用状态、分析 Agent 名称和 Worker 参数。
+- `ChannelSettings`：Channel 注册和路由策略配置。
+- `RecordSettings`：Record 旁路启用状态和 Sink 引用。
 
 `SettingsLoader` 只加载一次配置，覆盖优先级固定为：
 
@@ -162,6 +191,8 @@ Settings → Logging/Resources → Services → APIs → Router → FastAPI
 
 对象使用构造器显式传递依赖，例如 `HealthAPI(HealthService(...))`。初始骨架提供 `GET /health`，返回服务名、版本和运行状态，不探测外部资源。以后如有需要，单独增加 readiness 接口。
 
+Alert Webhook 同样遵守 Router → API → Service：Router 声明来源路径，API 校验 Webhook DTO，Service 通过来源适配器和标准化器生成标准 Alert，再交给 `AlertQueue`。只有 `enqueue()` 成功后才返回统一成功响应；未配置 Queue 或入队失败时返回 Alert 模块错误码，不能在未接收 Alert 的情况下返回成功。
+
 ## 统一响应协议
 
 所有应用实际生成的 JSON 响应都返回 HTTP `200`，响应体顶层固定为：
@@ -194,6 +225,10 @@ Settings → Logging/Resources → Services → APIs → Router → FastAPI
 | MCP | `111000-111999` | MCP 注册与解析 |
 | Skills | `112000-112999` | Skill 注册与解析 |
 | Tools | `113000-113999` | 本地 Tool 注册与解析 |
+| Alert | `114000-114999` | Alert 排队、收敛和处理 |
+| Channel | `115000-115999` | Channel 注册、路由和投递 |
+| Webhook | `116000-116999` | Webhook 来源和载荷转换 |
+| Record | `117000-117999` | 分析记录生成和异步提交 |
 
 初始公共响应码：
 
@@ -231,7 +266,7 @@ Settings → Logging/Resources → Services → APIs → Router → FastAPI
 
 ```text
 timestamp, level, event, service, environment,
-request_id, task_id, agent_id, parent_agent_id
+request_id, alert_id, task_id, agent_id, parent_agent_id, record_id
 ```
 
 Web 中间件读取 `X-Request-ID`。只有能解析为合法 UUID 的值才会沿用；缺失或非法时使用 `IdGenerator` 生成 UUID4。响应回传 `X-Request-ID`，请求结束后清理 `structlog.contextvars`，避免上下文泄漏。
@@ -285,9 +320,53 @@ AgentSpec 注册 → AgentFactory 解析配置和能力 → AgentOrchestrator �
 
 初始注册表为空，不发起模型请求。没有模型密钥时，应用和健康接口仍能正常工作。
 
+## Webhook、Alert 与 Channel 流程
+
+四个扩展模块保持独立边界，主流程为：
+
+```text
+Webhook → AlertQueue → AlertWorker → 收敛 → Agent Analyze
+                                            ├→ Channel 路由与投递
+                                            └→ 完整对话 Record 提交
+```
+
+### Webhook 入站
+
+`WebhookAdapterRegistry` 按来源名称注册适配器。适配器只负责解释来源载荷，`AlertNormalizer` 将其转换为稳定的 `Alert` 领域模型。具体厂商的鉴权、签名校验和载荷字段不在本次定义。
+
+`AlertQueue` 是异步协议，只定义入队和消费所需契约，本次不提供 Redis、数据库或进程内实现。Webhook 收到请求后执行最少的校验和标准化，入队成功即返回，不等待收敛、模型分析或 Channel 投递。应用和健康接口可以在没有 Queue 实现时启动，但 Webhook 不得报告接收成功。
+
+### Alert 收敛与处理
+
+`AlertWorker` 从 Queue 获取标准 Alert，并交给 `AlertPipeline`。`AlertConverger` 是可替换协议，不预设去重、聚合、抑制或 Incident 关联算法。骨架只提供 `PassThroughConverger`，使每条 Alert 原样进入分析流程。
+
+未来收敛实现可以使用 Redis、MySQL、SQLite 或其他状态存储，但不得要求 Webhook、Agent 或 Channel 感知其内部状态。收敛输出进入 `AgentOrchestrator`，分析 Agent 通过配置引用预注册定义。
+
+### Channel 路由与投递
+
+Channel 选择不由 Agent 或 Webhook 决定。`ChannelRouter` 根据标准 Alert、分析结果和独立配置返回目标 Channel 名称集合。
+
+`ChannelRegistry` 管理 `ChannelSpec` 和发送器，`ChannelDispatcher` 将 `ChannelMessage` 投递到一个或多个目标并返回各自的 `DeliveryResult`。本次只定义协议、模型和注册表，不实现 Email、Webhook、IM 或其他具体发送器。单个 Channel 失败不得抹除其他 Channel 的结果。
+
+## 完整对话 Record
+
+Record 是分析完成后的异步旁路，不是日志，也不参与模型决策。模块结构为：
+
+- `ConversationCollector` 在内存中按发生顺序收集原始完整上下文。
+- `AnalysisRecord` 表达一次完整分析及其 JSON 序列化结果。
+- `RecordSink` 定义将完整 Record 异步交给后续存储或转发模块的 `submit(record)` 接口。
+
+`AnalysisRecord` 至少包含 `record_id`、`alert_id`、`task_id`、Agent 父子链路、开始与结束时间、执行状态、最终分析结果，以及 `conversation` 数组。数组条目覆盖系统提示词、用户和助手消息、Tool/MCP 调用的原始参数与返回值，并保留原始顺序。
+
+分析期间不做增量持久化。模型分析完成后一次性构造完整 `AnalysisRecord`，再通过 `RecordSink` 提交。本次不提供具体 Sink，不定义 `create`、`append`、`get` 等存储 CRUD。
+
+Record 提交和 Channel 投递是两个独立的分析后旁路。Record 提交失败只记录结构化错误，不改变已经生成的分析结果，也不阻断 Channel。Record 原始内容不得进入结构化日志或普通 API 响应。
+
+由于 Record 明确保存原始完整内容，未来具体 Sink 必须单独设计访问控制、传输与静态加密、保留周期和删除机制；这些安全策略不在本次骨架中实现。
+
 ## 错误处理原则
 
-- 配置、资源、注册表和 Agent 执行使用项目异常表达明确失败。
+- 配置、资源、注册表、Webhook、Alert、Channel、Record 和 Agent 执行使用项目异常表达明确失败。
 - API 层负责把项目异常转换为统一响应体。
 - 参数校验错误返回 `100001`，未知路由返回 `100002`，方法不允许返回 `100003`。
 - 未知异常返回 `100999`，并仅在服务端日志中保留堆栈。
@@ -309,6 +388,11 @@ AgentSpec 注册 → AgentFactory 解析配置和能力 → AgentOrchestrator �
 - Agent、MCP、Skill、Tool 的重复注册和缺失查找。
 - AgentFactory 的本地 Tool、MCP、Skill 引用解析。
 - AgentOrchestrator 的任务 ID、父子上下文和并发边界。
+- Webhook 来源注册、标准化，以及只有 Alert 入队成功才返回成功响应。
+- `AlertQueue` 和 `AlertConverger` 协议、默认直通收敛及 Pipeline 调用顺序。
+- Channel 注册、独立路由、多目标投递和部分失败结果。
+- `ConversationCollector` 对原始消息和 Tool/MCP 调用的顺序保持，以及 `AnalysisRecord` JSON 数组序列化。
+- Record 提交失败不改变分析结果且不阻断 Channel 投递。
 - 关键类、函数和复杂流程具备符合规范的中文 docstring 或行内注释。
 
 验收命令：
@@ -329,4 +413,7 @@ poetry run python -m unittest discover -s tests
 - 资源只在首次使用时创建，并能在应用关闭时可靠释放。
 - 日志可通过请求和 Agent 委派标识关联完整调用链。
 - 预注册 Subagent 可以通过名称解析本地 Tools、MCP 和 Skills，而各模块保持独立可测试。
+- Webhook、Alert、Channel 和 Record 的接口边界可独立替换，不依赖尚未选定的具体队列、收敛、发送或存储实现。
+- Alert 只有在 Queue 确认接收后才返回成功；分析结束后 Channel 和 Record 作为互不阻断的旁路处理。
+- `AnalysisRecord` 能将一次分析的原始完整模型上下文按顺序序列化为 JSON 数组。
 - 关键实现具备准确、非冗余且与代码一致的中文注释。
