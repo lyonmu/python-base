@@ -2,9 +2,16 @@ import unittest
 from unittest.mock import patch
 
 from python_base.cli import main
+from tests.logging_state import capture_logging_state, restore_logging_state
 
 
 class CliTest(unittest.TestCase):
+    def setUp(self):
+        self.logging_state = capture_logging_state()
+
+    def tearDown(self):
+        restore_logging_state(self.logging_state)
+
     @patch("python_base.cli.uvicorn.run")
     def test_cli_passes_server_settings(self, mock_run):
         """CLI 将服务配置传给 Uvicorn，并禁用其默认日志配置。"""

@@ -1,4 +1,11 @@
-from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt, SecretStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    SecretStr,
+)
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -60,11 +67,29 @@ class RedisSettings(FrozenSettingsModel):
     url: SecretStr | None = None
 
 
-class DatabaseSettings(FrozenSettingsModel):
-    """定义数据库后端与连接信息。"""
+class MySQLSettings(FrozenSettingsModel):
+    """定义 MySQL 开关、连接地址与异步连接池容量。"""
 
-    mysql_enabled: bool = False
+    enabled: bool = False
+    url: SecretStr | None = None
+    pool_size: PositiveInt | None = 5
+    max_overflow: NonNegativeInt | None = 10
+
+
+class SQLiteSettings(FrozenSettingsModel):
+    """定义 SQLite 开关、连接地址与可选连接池容量。"""
+
+    enabled: bool = True
     url: SecretStr | None = SecretStr("sqlite+aiosqlite:///./python_base.db")
+    pool_size: PositiveInt | None = None
+    max_overflow: NonNegativeInt | None = None
+
+
+class DatabaseSettings(FrozenSettingsModel):
+    """分别保存可同时启用的 MySQL 与 SQLite 配置。"""
+
+    mysql: MySQLSettings = MySQLSettings()
+    sqlite: SQLiteSettings = SQLiteSettings()
 
 
 class AgentSettings(FrozenSettingsModel):

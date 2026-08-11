@@ -68,7 +68,13 @@ async def unknown_exception_handler(
     error: Exception,
 ) -> JSONResponse:
     request_id = request.state.request_id
-    log.exception("unhandled application exception", path=request.url.path)
+    # 中间件与异常处理器可能处于不同 task，显式传递响应所用 ID 最可靠。
+    log.error(
+        "unhandled_application_exception",
+        path=request.url.path,
+        request_id=request_id,
+        exc_info=error,
+    )
     return _failure_response(
         ResponseCode.INTERNAL_ERROR,
         data={"request_id": request_id},

@@ -51,6 +51,23 @@ class RedisManagerTest(unittest.IsolatedAsyncioTestCase):
 
         client.aclose.assert_awaited_once_with()
 
+    async def test_failed_close_keeps_client_for_retry(self):
+        client = AsyncMock()
+        client.aclose.side_effect = [RuntimeError("close failed"), None]
+        with patch.object(resources_module.Redis, "from_url", return_value=client):
+            manager = resources_module.RedisManager(
+                SecretStr("redis://localhost:6379/0"), enabled=True
+            )
+            await manager.get()
+
+            with self.assertRaises(RuntimeError):
+                await manager.close()
+            self.assertTrue(manager._is_initialized())
+            await manager.close()
+
+        self.assertFalse(manager._is_initialized())
+        self.assertEqual(client.aclose.await_count, 2)
+
 
 class AsyncDatabaseTest(unittest.IsolatedAsyncioTestCase):
     async def test_engine_is_created_lazily_once_for_concurrent_first_access(self):
@@ -96,6 +113,25 @@ class AsyncDatabaseTest(unittest.IsolatedAsyncioTestCase):
 
         engine.dispose.assert_awaited_once_with()
 
+    async def test_failed_close_keeps_engine_for_retry(self):
+        engine = AsyncMock()
+        engine.dispose.side_effect = [RuntimeError("dispose failed"), None]
+        with patch.object(
+            resources_module, "create_async_engine", return_value=engine
+        ):
+            database = resources_module.AsyncDatabase(
+                SecretStr("sqlite+aiosqlite:///:memory:"), enabled=True
+            )
+            await database.get_engine()
+
+            with self.assertRaises(RuntimeError):
+                await database.close()
+            self.assertTrue(database._is_initialized())
+            await database.close()
+
+        self.assertFalse(database._is_initialized())
+        self.assertEqual(engine.dispose.await_count, 2)
+
 
 class ApplicationResourcesTest(unittest.IsolatedAsyncioTestCase):
     def test_module_import_and_container_construction_create_no_connectors(self):
@@ -114,16 +150,25 @@ class ApplicationResourcesTest(unittest.IsolatedAsyncioTestCase):
         create_redis.assert_not_called()
         create_engine.assert_not_called()
 
-    async def test_configure_selects_sqlite_when_mysql_is_disabled(self):
+    async def test_configure_initializes_mysql_and_sqlite_independently(self):
         application_resources = resources_module.ApplicationResources()
         settings = AppSettings(
             redis={"enabled": True, "url": "redis://localhost:6379/0"},
             database={
-                "mysql_enabled": False,
-                "url": "sqlite+aiosqlite:///:memory:",
+                "mysql": {
+                    "enabled": True,
+                    "url": "mysql+asyncmy://user:password@localhost/app",
+                    "pool_size": 7,
+                    "max_overflow": 2,
+                },
+                "sqlite": {
+                    "enabled": True,
+                    "url": "sqlite+aiosqlite:///./test.db",
+                },
             },
         )
         redis_client = AsyncMock()
+        mysql_engine = AsyncMock()
         sqlite_engine = AsyncMock()
         with (
             patch.object(
@@ -132,35 +177,24 @@ class ApplicationResourcesTest(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 resources_module,
                 "create_async_engine",
-                return_value=sqlite_engine,
-            ),
+                side_effect=[mysql_engine, sqlite_engine],
+            ) as create_engine,
         ):
             application_resources.configure(settings)
 
-            self.assertIs(await application_resources.redis.get(), redis_client)
-            self.assertIs(
-                await application_resources.sqlite.get_engine(), sqlite_engine
+            redis, mysql, sqlite = await asyncio.gather(
+                application_resources.redis.get(),
+                application_resources.mysql.get_engine(),
+                application_resources.sqlite.get_engine(),
             )
-            with self.assertRaises(AppException):
-                await application_resources.mysql.get_engine()
 
-    async def test_configure_selects_mysql_when_enabled(self):
-        application_resources = resources_module.ApplicationResources()
-        settings = AppSettings(
-            database={
-                "mysql_enabled": True,
-                "url": "mysql+asyncmy://user:password@localhost/app",
-            }
+        self.assertIs(redis, redis_client)
+        self.assertIs(mysql, mysql_engine)
+        self.assertIs(sqlite, sqlite_engine)
+        self.assertEqual(
+            create_engine.call_args_list[0].kwargs,
+            {"pool_size": 7, "max_overflow": 2},
         )
-        engine = AsyncMock()
-        with patch.object(
-            resources_module, "create_async_engine", return_value=engine
-        ):
-            application_resources.configure(settings)
-
-            self.assertIs(await application_resources.mysql.get_engine(), engine)
-            with self.assertRaises(AppException):
-                await application_resources.sqlite.get_engine()
 
     async def test_configure_rules_preserve_initialized_connectors(self):
         application_resources = resources_module.ApplicationResources()
@@ -188,6 +222,55 @@ class ApplicationResourcesTest(unittest.IsolatedAsyncioTestCase):
             await application_resources.redis.get()
 
         create_redis.assert_called_once_with("redis://localhost:6379/0")
+
+    async def test_close_attempts_all_resources_and_retries_only_failures(self):
+        application_resources = resources_module.ApplicationResources()
+        application_resources.configure(
+            AppSettings(
+                redis={"enabled": True, "url": "redis://localhost:6379/0"},
+                database={
+                    "mysql": {
+                        "enabled": True,
+                        "url": "mysql+asyncmy://user:password@localhost/app",
+                    },
+                    "sqlite": {
+                        "enabled": True,
+                        "url": "sqlite+aiosqlite:///./test.db",
+                    },
+                },
+            )
+        )
+        redis_client = AsyncMock()
+        redis_client.aclose.side_effect = [RuntimeError("redis close failed"), None]
+        mysql_engine = AsyncMock()
+        sqlite_engine = AsyncMock()
+        with (
+            patch.object(
+                resources_module.Redis, "from_url", return_value=redis_client
+            ),
+            patch.object(
+                resources_module,
+                "create_async_engine",
+                side_effect=[mysql_engine, sqlite_engine],
+            ),
+        ):
+            await asyncio.gather(
+                application_resources.redis.get(),
+                application_resources.mysql.get_engine(),
+                application_resources.sqlite.get_engine(),
+            )
+
+            with self.assertRaises(RuntimeError):
+                await application_resources.close()
+            self.assertTrue(application_resources.redis._is_initialized())
+            self.assertFalse(application_resources.mysql._is_initialized())
+            self.assertFalse(application_resources.sqlite._is_initialized())
+
+            await application_resources.close()
+
+        self.assertEqual(redis_client.aclose.await_count, 2)
+        mysql_engine.dispose.assert_awaited_once_with()
+        sqlite_engine.dispose.assert_awaited_once_with()
 
 
 if __name__ == "__main__":

@@ -9,7 +9,8 @@ import structlog
 
 from python_base.common.ids import IdGenerator
 from python_base.common.logging import LoggingManager
-from python_base.config.models import LoggingSettings
+from python_base.config.models import AppInfoSettings, LoggingSettings
+from tests.logging_state import capture_logging_state, restore_logging_state
 
 
 class IdGeneratorTest(unittest.TestCase):
@@ -40,30 +41,36 @@ class IdGeneratorTest(unittest.TestCase):
 
 
 class LoggingManagerTest(unittest.TestCase):
+    def setUp(self):
+        self.logging_state = capture_logging_state()
+
     def tearDown(self):
-        logging.getLogger().handlers.clear()
-        for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
-            logger = logging.getLogger(name)
-            logger.handlers.clear()
-            logger.propagate = True
-        structlog.reset_defaults()
+        restore_logging_state(self.logging_state)
+
+    def configure(self, *, json_output: bool = True) -> None:
+        LoggingManager.configure(
+            LoggingSettings(level="INFO", json_output=json_output),
+            AppInfoSettings(name="review-service", environment="review"),
+        )
 
     def test_production_logging_renders_structured_json(self):
         stream = io.StringIO()
         with redirect_stderr(stream):
-            LoggingManager.configure(LoggingSettings(level="INFO", json_output=True))
+            self.configure()
             structlog.get_logger("test").info("started", component="api")
 
         event = json.loads(stream.getvalue())
         self.assertEqual(event["event"], "started")
         self.assertEqual(event["component"], "api")
         self.assertEqual(event["level"], "info")
+        self.assertEqual(event["service"], "review-service")
+        self.assertEqual(event["environment"], "review")
         self.assertIn("timestamp", event)
 
     def test_development_logging_uses_console_renderer(self):
         stream = io.StringIO()
         with redirect_stderr(stream):
-            LoggingManager.configure(LoggingSettings(level="DEBUG", json_output=False))
+            self.configure(json_output=False)
             structlog.get_logger("test").info("console-event")
 
         self.assertIn("console-event", stream.getvalue())
@@ -71,7 +78,7 @@ class LoggingManagerTest(unittest.TestCase):
     def test_stdlib_and_uvicorn_logs_use_the_same_formatter(self):
         stream = io.StringIO()
         with redirect_stderr(stream):
-            LoggingManager.configure(LoggingSettings(level="INFO", json_output=True))
+            self.configure()
             logging.getLogger("application").info("application-event")
             logging.getLogger("uvicorn.error").warning("uvicorn-event")
 
@@ -80,17 +87,68 @@ class LoggingManagerTest(unittest.TestCase):
             [(event["event"], event["level"]) for event in events],
             [("application-event", "info"), ("uvicorn-event", "warning")],
         )
+        self.assertTrue(
+            all(event["service"] == "review-service" for event in events)
+        )
+        self.assertTrue(all(event["environment"] == "review" for event in events))
 
     def test_repeated_configuration_does_not_stack_handlers(self):
         stream = io.StringIO()
         with redirect_stderr(stream):
             settings = LoggingSettings(level="INFO", json_output=True)
-            LoggingManager.configure(settings)
-            LoggingManager.configure(settings)
+            app_info = AppInfoSettings()
+            LoggingManager.configure(settings, app_info)
+            LoggingManager.configure(settings, app_info)
             logging.getLogger("application").info("once")
 
         self.assertEqual(len(logging.getLogger().handlers), 1)
         self.assertEqual(len(stream.getvalue().splitlines()), 1)
+
+    def test_sensitive_values_are_recursively_redacted_without_mutating_input(self):
+        stream = io.StringIO()
+        payload = {
+            "password": "top-secret-password",
+            "access_token": "top-secret-access-token",
+            "nested": {
+                "api_key": "top-secret-key",
+                "client_secret": "top-secret-client-secret",
+                "url": "mysql+asyncmy://alice:top-secret-url@db/app",
+            },
+        }
+        with redirect_stderr(stream):
+            self.configure()
+            try:
+                raise RuntimeError(
+                    "token=top-secret-token at "
+                    "redis://alice:top-secret-exception@cache/0"
+                )
+            except RuntimeError:
+                structlog.get_logger("test").exception(
+                    "authorization=Bearer top-secret-auth",
+                    payload=payload,
+                )
+
+        output = stream.getvalue()
+        event = json.loads(output)
+        for secret in (
+            "top-secret-password",
+            "top-secret-access-token",
+            "top-secret-key",
+            "top-secret-client-secret",
+            "top-secret-url",
+            "top-secret-token",
+            "top-secret-exception",
+            "top-secret-auth",
+        ):
+            self.assertNotIn(secret, output)
+        self.assertEqual(event["payload"]["password"], "[REDACTED]")
+        self.assertEqual(event["payload"]["access_token"], "[REDACTED]")
+        self.assertEqual(event["payload"]["nested"]["api_key"], "[REDACTED]")
+        self.assertEqual(
+            event["payload"]["nested"]["client_secret"], "[REDACTED]"
+        )
+        self.assertEqual(payload["password"], "top-secret-password")
+        self.assertEqual(payload["nested"]["api_key"], "top-secret-key")
 
 
 if __name__ == "__main__":

@@ -34,8 +34,9 @@ class RedisManager:
             if self._client is None:
                 return
             client = self._client
-            self._client = None
             await client.aclose()
+            # 释放成功后再清空，失败时保留句柄供下一次关闭重试。
+            self._client = None
 
     def _is_initialized(self) -> bool:
         """返回客户端是否已经创建。"""
@@ -45,9 +46,23 @@ class RedisManager:
 class AsyncDatabase:
     """延迟创建并管理单个 SQLAlchemy 异步引擎。"""
 
-    def __init__(self, url: SecretStr | None, enabled: bool) -> None:
+    def __init__(
+        self,
+        url: SecretStr | None,
+        enabled: bool,
+        pool_size: int | None = None,
+        max_overflow: int | None = None,
+    ) -> None:
         self._url = url
         self._enabled = enabled
+        self._engine_options = {
+            key: value
+            for key, value in (
+                ("pool_size", pool_size),
+                ("max_overflow", max_overflow),
+            )
+            if value is not None
+        }
         self._engine: AsyncEngine | None = None
         self._lock = asyncio.Lock()
 
@@ -58,7 +73,9 @@ class AsyncDatabase:
         # 锁保护检查与赋值，使并发首次访问只能创建一个引擎。
         async with self._lock:
             if self._engine is None:
-                self._engine = create_async_engine(self._url.get_secret_value())
+                self._engine = create_async_engine(
+                    self._url.get_secret_value(), **self._engine_options
+                )
             return self._engine
 
     async def close(self) -> None:
@@ -67,8 +84,9 @@ class AsyncDatabase:
             if self._engine is None:
                 return
             engine = self._engine
-            self._engine = None
             await engine.dispose()
+            # dispose 失败时保留引擎，避免幂等关闭失去重试目标。
+            self._engine = None
 
     def _is_initialized(self) -> bool:
         """返回引擎是否已经创建。"""
@@ -89,23 +107,33 @@ class ApplicationResources:
         if self._has_initialized_connector():
             raise RuntimeError("initialized resources cannot be reconfigured")
 
-        database_url = settings.database.url
         self.redis = RedisManager(settings.redis.url, settings.redis.enabled)
         self.mysql = AsyncDatabase(
-            database_url, enabled=settings.database.mysql_enabled
+            settings.database.mysql.url,
+            enabled=settings.database.mysql.enabled,
+            pool_size=settings.database.mysql.pool_size,
+            max_overflow=settings.database.mysql.max_overflow,
         )
         self.sqlite = AsyncDatabase(
-            database_url, enabled=not settings.database.mysql_enabled
+            settings.database.sqlite.url,
+            enabled=settings.database.sqlite.enabled,
+            pool_size=settings.database.sqlite.pool_size,
+            max_overflow=settings.database.sqlite.max_overflow,
         )
         self._settings = settings
 
     async def close(self) -> None:
         """幂等关闭全部连接器，并恢复到可重新配置状态。"""
-        await asyncio.gather(
+        results = await asyncio.gather(
             self.redis.close(),
             self.mysql.close(),
             self.sqlite.close(),
+            return_exceptions=True,
         )
+        failures = [result for result in results if isinstance(result, BaseException)]
+        if failures:
+            # 等待所有连接器完成关闭后再抛错，成功者保持已释放，失败者可重试。
+            raise failures[0]
         self._settings = None
         self._reset_connectors()
 

@@ -12,7 +12,7 @@ def main(cli_args: Sequence[str] | None = None) -> None:
     """加载项目配置并使用 Uvicorn 运行 FastAPI ASGI 应用。"""
     args = list(sys.argv[1:] if cli_args is None else cli_args)
     settings = SettingsLoader().load(args)
-    LoggingManager.configure(settings.logging)
+    LoggingManager.configure(settings.logging, settings.app)
     app = create_app(settings)
     uvicorn.run(
         app,

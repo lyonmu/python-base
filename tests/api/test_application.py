@@ -1,4 +1,7 @@
+import io
+import json
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
@@ -9,6 +12,7 @@ from python_base.config.models import AppSettings
 from python_base.main import create_app
 from python_base.router.v1.root import router as v1_router
 from tests.asgi import AsgiResponse, asgi_request
+from tests.logging_state import capture_logging_state, restore_logging_state
 
 
 TEST_SETTINGS = AppSettings(
@@ -18,6 +22,12 @@ TEST_SETTINGS = AppSettings(
 
 
 class ApplicationTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.logging_state = capture_logging_state()
+
+    def tearDown(self):
+        restore_logging_state(self.logging_state)
+
     def assert_error_response(
         self,
         response: AsgiResponse,
@@ -108,20 +118,27 @@ class ApplicationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["data"][0]["loc"], ["path", "value"])
 
     async def test_unknown_exception_returns_only_request_id(self):
-        app = create_app(TEST_SETTINGS)
-
-        @app.get("/unexpected")
-        async def unexpected():
-            raise RuntimeError("database password must not leak")
-
-        response = await asgi_request(
-            app,
-            "GET",
-            "/unexpected",
-            raise_app_exceptions=False,
+        stream = io.StringIO()
+        settings = AppSettings(
+            app=TEST_SETTINGS.app,
+            logging={"level": "ERROR", "json_output": True},
         )
+        with redirect_stderr(stream):
+            app = create_app(settings)
+
+            @app.get("/unexpected")
+            async def unexpected():
+                raise RuntimeError("database password must not leak")
+
+            response = await asgi_request(
+                app,
+                "GET",
+                "/unexpected",
+                raise_app_exceptions=False,
+            )
 
         payload = response.json()
+        event = json.loads(stream.getvalue())
         self.assert_error_response(
             response,
             100999,
@@ -130,6 +147,9 @@ class ApplicationTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(set(payload["data"]), {"request_id"})
         UUID(payload["data"]["request_id"])
+        self.assertEqual(event["event"], "unhandled_application_exception")
+        self.assertEqual(event["request_id"], payload["data"]["request_id"])
+        self.assertEqual(response.headers["x-request-id"], event["request_id"])
         self.assertNotIn("database password", response.body.decode())
 
     async def test_v1_uses_configured_prefix_and_v2_is_absent(self):

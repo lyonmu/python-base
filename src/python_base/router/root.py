@@ -9,6 +9,7 @@ def create_root_router(
     health_api: HealthAPI,
     route_prefix: str,
 ) -> APIRouter:
+    """组装无版本健康路由和带固定 V1 版本的业务路由。"""
     router = APIRouter()
     router.include_router(create_health_router(health_api))
     router.include_router(v1_router, prefix=f"{route_prefix}/v1")

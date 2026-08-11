@@ -22,11 +22,13 @@ from python_base.service.health import HealthService
 
 
 def create_app(settings: AppSettings | None = None) -> FastAPI:
+    """按配置组装 FastAPI、公共资源生命周期和 Router 三层依赖。"""
     app_settings = settings or get_settings()
-    LoggingManager.configure(app_settings.logging)
+    LoggingManager.configure(app_settings.logging, app_settings.app)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        """启动时仅装配延迟连接器，退出时统一释放已创建资源。"""
         resources.configure(app_settings)
         try:
             yield
@@ -57,3 +59,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         )
     )
     return app
+
+
+# ASGI Server 导入此对象时只完成组装，不监听端口也不初始化外部连接。
+app = create_app()
