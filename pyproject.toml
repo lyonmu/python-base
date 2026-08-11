@@ -19,6 +19,9 @@ dependencies = [
     "uvicorn[standard] (>=0.52.1,<0.53.0)"
 ]
 
+[project.scripts]
+python-base = "python_base.cli:main"
+
 [tool.poetry]
 packages = [{include = "python_base", from = "src"}]
 
