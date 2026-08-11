@@ -10,7 +10,7 @@ import structlog
 from python_base.common.ids import IdGenerator
 from python_base.common.logging import LoggingManager
 from python_base.config.models import AppInfoSettings, LoggingSettings
-from tests.logging_state import capture_logging_state, restore_logging_state
+from tests.logging_state import DISCOVERY_LOGGING_STATE, restore_logging_state
 
 
 class IdGeneratorTest(unittest.TestCase):
@@ -42,10 +42,10 @@ class IdGeneratorTest(unittest.TestCase):
 
 class LoggingManagerTest(unittest.TestCase):
     def setUp(self):
-        self.logging_state = capture_logging_state()
+        restore_logging_state(DISCOVERY_LOGGING_STATE)
 
     def tearDown(self):
-        restore_logging_state(self.logging_state)
+        restore_logging_state(DISCOVERY_LOGGING_STATE)
 
     def configure(self, *, json_output: bool = True) -> None:
         LoggingManager.configure(

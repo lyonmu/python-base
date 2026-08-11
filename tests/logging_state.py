@@ -46,3 +46,7 @@ def restore_logging_state(
         logger.propagate = original.propagate
     structlog.reset_defaults()
     structlog.configure(**structlog_config)
+
+
+# 相关测试必须在导入应用入口前导入本模块，才能保存测试发现前的状态。
+DISCOVERY_LOGGING_STATE = capture_logging_state()

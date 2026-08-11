@@ -9,10 +9,14 @@ from python_base.api.response import ApiResponse
 from python_base.common.codes import ResponseCode
 from python_base.common.exceptions import AppException
 from python_base.config.models import AppSettings
-from python_base.main import create_app
 from python_base.router.v1.root import router as v1_router
 from tests.asgi import AsgiResponse, asgi_request
-from tests.logging_state import capture_logging_state, restore_logging_state
+from tests.logging_state import (
+    DISCOVERY_LOGGING_STATE,
+    restore_logging_state,
+)
+
+from python_base.application import create_app
 
 
 TEST_SETTINGS = AppSettings(
@@ -23,10 +27,10 @@ TEST_SETTINGS = AppSettings(
 
 class ApplicationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.logging_state = capture_logging_state()
+        restore_logging_state(DISCOVERY_LOGGING_STATE)
 
     def tearDown(self):
-        restore_logging_state(self.logging_state)
+        restore_logging_state(DISCOVERY_LOGGING_STATE)
 
     def assert_error_response(
         self,
@@ -130,12 +134,13 @@ class ApplicationTest(unittest.IsolatedAsyncioTestCase):
             async def unexpected():
                 raise RuntimeError("database password must not leak")
 
-            response = await asgi_request(
-                app,
-                "GET",
-                "/unexpected",
-                raise_app_exceptions=False,
-            )
+            async with app.router.lifespan_context(app):
+                response = await asgi_request(
+                    app,
+                    "GET",
+                    "/unexpected",
+                    raise_app_exceptions=False,
+                )
 
         payload = response.json()
         event = json.loads(stream.getvalue())
@@ -179,8 +184,8 @@ class ApplicationTest(unittest.IsolatedAsyncioTestCase):
         configure = Mock()
         close = AsyncMock()
         with (
-            patch("python_base.main.resources.configure", configure),
-            patch("python_base.main.resources.close", close),
+            patch("python_base.application.resources.configure", configure),
+            patch("python_base.application.resources.close", close),
         ):
             app = create_app(TEST_SETTINGS)
             configure.assert_not_called()
