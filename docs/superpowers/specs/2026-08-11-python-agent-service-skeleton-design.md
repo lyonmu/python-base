@@ -6,7 +6,7 @@
 
 骨架需要满足以下要求：
 
-- 使用 FastAPI 提供 Web 服务。
+- 使用 FastAPI 构建 ASGI Web 应用，使用 Uvicorn 监听端口并运行该应用。
 - 明确区分 Router、API 和 Service 三层。
 - 使用 class 封装配置、资源生命周期、Agent 组装和注册表等有状态行为。
 - 提供 Redis、MySQL、SQLite 和结构化日志的进程级全局实例。
@@ -160,6 +160,21 @@ CLI > 环境变量 > YAML > 代码默认值
 - 配置不完整或资源未启用时明确报错，不隐式切换到其他资源。
 
 配置文件路径先由 CLI 和环境变量确定，再加载 YAML 并执行完整来源合并。
+
+## FastAPI 与 Uvicorn 的 ASGI 边界
+
+FastAPI 和 Uvicorn 承担不同职责：
+
+- FastAPI 是 ASGI Web 框架，负责应用对象、路由、中间件、请求校验、统一响应、异常处理和 lifespan。
+- Uvicorn 是 ASGI Server，负责监听网络端口、接收连接、驱动 ASGI 协议、管理服务进程信号并真正运行 FastAPI 应用。
+
+`main.py` 提供 `create_app(settings)` 应用工厂和可供 ASGI Server 导入的 `app`，但不主动监听端口。Router、API、Service、Agent 和各领域模块不得直接调用 Uvicorn。
+
+`cli.py` 是项目自己的服务启动入口。它负责加载 CLI/环境变量/YAML 配置、初始化结构化日志，然后根据 `ServerSettings` 调用 `uvicorn.run(...)`。`pyproject.toml` 增加 `python-base = "python_base.cli:main"` 项目脚本，使服务可通过 `poetry run python-base` 启动。CLI 参数属于本项目配置，不直接复用 Uvicorn 自带 CLI 的参数解析。
+
+部署系统也可以通过 `python_base.main:app` 导入应用；这种方式使用 YAML 和环境变量配置。需要 CLI 覆盖时，应使用项目提供的 CLI 入口。
+
+Uvicorn 的访问日志和错误日志接入统一 logging/structlog 配置，不重复添加 handler。Uvicorn 收到关闭信号后触发 FastAPI lifespan，最终由 `ApplicationResources` 关闭已经创建的 Redis 客户端和数据库引擎。
 
 ## 全局资源与生命周期
 
@@ -385,6 +400,8 @@ Record 提交和 Channel 投递是两个独立的分析后旁路。Record 提交
 - 健康接口、未知路由、校验异常和未知异常均返回 HTTP `200` 及统一响应体。
 - UUID4 请求 ID 生成、合法上游 ID 沿用、非法 ID 替换和上下文清理。
 - 日志开发/生产渲染模式和关键上下文字段。
+- FastAPI 应用工厂可在不监听端口的情况下独立创建，项目 CLI 能把 ServerSettings 正确传给 Uvicorn。
+- Uvicorn 日志进入统一结构化日志配置，关闭流程能够触发 FastAPI lifespan。
 - Agent、MCP、Skill、Tool 的重复注册和缺失查找。
 - AgentFactory 的本地 Tool、MCP、Skill 引用解析。
 - AgentOrchestrator 的任务 ID、父子上下文和并发边界。
@@ -409,6 +426,7 @@ poetry run python -m unittest discover -s tests
 - CLI、环境变量和 YAML 均可加载配置，并遵守既定优先级。
 - 应用在未配置 Redis、MySQL 和模型密钥时仍可启动。
 - `/health` 打通 Router、API、Service 三层并返回统一成功响应。
+- FastAPI 与 Uvicorn 职责分离；应用可被 ASGI Server 导入，也可通过项目 CLI 启动监听。
 - 应用内 JSON 错误均以 HTTP `200` 和对应六位业务码返回。
 - 资源只在首次使用时创建，并能在应用关闭时可靠释放。
 - 日志可通过请求和 Agent 委派标识关联完整调用链。
