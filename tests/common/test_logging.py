@@ -13,8 +13,8 @@ from python_base.config.models import LoggingSettings
 
 
 class IdGeneratorTest(unittest.TestCase):
-    def test_new_returns_uuid(self):
-        UUID(IdGenerator().new())
+    def test_new_returns_uuid4(self):
+        self.assertEqual(UUID(IdGenerator().new()).version, 4)
 
     def test_valid_request_id_is_normalized(self):
         value = "550E8400-E29B-41D4-A716-446655440000"
@@ -27,8 +27,16 @@ class IdGeneratorTest(unittest.TestCase):
     def test_invalid_request_id_is_replaced(self):
         generated = IdGenerator().normalize("not-a-uuid")
 
-        UUID(generated)
+        self.assertEqual(UUID(generated).version, 4)
         self.assertNotEqual(generated, "not-a-uuid")
+
+    def test_non_uuid4_request_id_is_replaced_with_uuid4(self):
+        uuid5_value = "886313e1-3b8a-5372-9b90-0c9aee199e5d"
+
+        generated = IdGenerator().normalize(uuid5_value)
+
+        self.assertEqual(UUID(generated).version, 4)
+        self.assertNotEqual(generated, uuid5_value)
 
 
 class LoggingManagerTest(unittest.TestCase):

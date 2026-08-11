@@ -9,10 +9,12 @@ class IdGenerator:
         return str(uuid4())
 
     def normalize(self, value: str | None) -> str:
-        """返回规范化 UUID；缺失或非法输入使用新 UUID4 替代。"""
+        """返回规范化 UUID4；缺失、非法或其他版本使用新 UUID4 替代。"""
         if value is not None:
             try:
-                return str(UUID(value))
+                parsed = UUID(value)
+                if parsed.version == 4:
+                    return str(parsed)
             except ValueError:
                 pass
         return self.new()
