@@ -1,0 +1,15 @@
+from fastapi import APIRouter
+
+from python_base.api.health import HealthAPI
+from python_base.router.health import create_health_router
+from python_base.router.v1.root import router as v1_router
+
+
+def create_root_router(
+    health_api: HealthAPI,
+    route_prefix: str,
+) -> APIRouter:
+    router = APIRouter()
+    router.include_router(create_health_router(health_api))
+    router.include_router(v1_router, prefix=f"{route_prefix}/v1")
+    return router

@@ -19,6 +19,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
     ) -> Response:
         """规范化请求 ID，并将其绑定到当前请求的日志上下文。"""
         request_id = self._ids.normalize(request.headers.get("x-request-id"))
+        request.state.request_id = request_id
         # 先清除当前执行上下文，防止复用任务时继承上一请求的关联字段。
         clear_contextvars()
         bind_contextvars(request_id=request_id)

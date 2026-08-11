@@ -1,0 +1,76 @@
+from typing import Any
+
+from fastapi import Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import JSONResponse
+
+from python_base.api.response import ApiResponse
+from python_base.common.codes import ResponseCode
+from python_base.common.exceptions import AppException
+from python_base.common.logging import log
+
+
+def _failure_response(
+    response_code: ResponseCode,
+    data: Any = None,
+    message: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder(
+            ApiResponse[Any].failure(
+                response_code,
+                data=data,
+                message=message,
+            ).model_dump()
+        ),
+        headers=headers,
+    )
+
+
+async def app_exception_handler(
+    request: Request,
+    error: AppException,
+) -> JSONResponse:
+    return _failure_response(
+        error.response_code,
+        data=error.data,
+        message=error.message,
+    )
+
+
+async def validation_exception_handler(
+    request: Request,
+    error: RequestValidationError,
+) -> JSONResponse:
+    return _failure_response(
+        ResponseCode.INVALID_REQUEST,
+        data=error.errors(),
+    )
+
+
+async def http_exception_handler(
+    request: Request,
+    error: StarletteHTTPException,
+) -> JSONResponse:
+    response_code = {
+        404: ResponseCode.ROUTE_NOT_FOUND,
+        405: ResponseCode.METHOD_NOT_ALLOWED,
+    }.get(error.status_code, ResponseCode.INVALID_REQUEST)
+    return _failure_response(response_code)
+
+
+async def unknown_exception_handler(
+    request: Request,
+    error: Exception,
+) -> JSONResponse:
+    request_id = request.state.request_id
+    log.exception("unhandled application exception", path=request.url.path)
+    return _failure_response(
+        ResponseCode.INTERNAL_ERROR,
+        data={"request_id": request_id},
+        headers={"X-Request-ID": request_id},
+    )

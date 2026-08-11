@@ -19,6 +19,7 @@ async def asgi_request(
     path: str,
     json_body: Any = None,
     headers: dict[str, str] | None = None,
+    raise_app_exceptions: bool = True,
 ) -> AsgiResponse:
     body = b"" if json_body is None else json.dumps(json_body).encode()
     raw_headers = [
@@ -54,7 +55,11 @@ async def asgi_request(
     async def send(message: dict[str, Any]) -> None:
         messages.append(message)
 
-    await app(scope, receive, send)
+    try:
+        await app(scope, receive, send)
+    except Exception:
+        if raise_app_exceptions:
+            raise
     start = next(message for message in messages if message["type"] == "http.response.start")
     response_body = b"".join(
         message.get("body", b"")
