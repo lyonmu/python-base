@@ -26,7 +26,7 @@ class InvalidAdapter:
 
 
 class WebhookContractTest(unittest.TestCase):
-    def test_models_are_frozen_and_payload_defaults_are_independent(self):
+    def test_models_are_frozen_and_header_defaults_are_independent(self):
         first = WebhookEnvelope(source="monitor", payload={"cpu": 99})
         second = WebhookEnvelope(source="monitor", payload={})
         draft = AlertDraft(

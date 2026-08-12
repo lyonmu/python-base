@@ -46,9 +46,17 @@ async def validation_exception_handler(
     request: Request,
     error: RequestValidationError,
 ) -> JSONResponse:
+    safe_errors = [
+        {
+            key: item[key]
+            for key in ("type", "loc", "msg")
+            if key in item
+        }
+        for item in error.errors()
+    ]
     return _failure_response(
         ResponseCode.INVALID_REQUEST,
-        data=error.errors(),
+        data=safe_errors,
     )
 
 

@@ -195,6 +195,43 @@ class AlertEndpointTest(unittest.IsolatedAsyncioTestCase):
 
         self.assert_error_response(response, 100001)
 
+    async def test_validation_error_excludes_input_and_sensitive_payload(self):
+        sensitive_marker = "validation-secret-8f307bf8"
+        response = await asgi_request(
+            create_app(
+                TEST_SETTINGS,
+                alert_dependencies=make_alert_dependencies(FakeQueue()),
+            ),
+            "POST",
+            "/api/v1/alerts",
+            json_body={"source": "monitor", "payload": sensitive_marker},
+        )
+
+        payload = response.json()
+        self.assert_error_response(response, 100001)
+        self.assertEqual(
+            payload["data"],
+            [
+                {
+                    "type": "dict_type",
+                    "loc": ["body", "payload"],
+                    "msg": "Input should be a valid dictionary",
+                }
+            ],
+        )
+        self.assertNotIn(sensitive_marker, str(payload))
+
+        def assert_no_input(value: object) -> None:
+            if isinstance(value, dict):
+                self.assertNotIn("input", value)
+                for item in value.values():
+                    assert_no_input(item)
+            elif isinstance(value, list):
+                for item in value:
+                    assert_no_input(item)
+
+        assert_no_input(payload)
+
     async def test_invalid_adapter_output_is_not_enqueued(self):
         queue = FakeQueue()
         response = await asgi_request(
@@ -211,8 +248,9 @@ class AlertEndpointTest(unittest.IsolatedAsyncioTestCase):
         self.assert_error_response(response, 100999)
         self.assertEqual(queue.enqueued, [])
 
-    async def test_enqueue_failure_uses_unified_exception_mapping(self):
-        queue = FakeQueue(RuntimeError("queue unavailable"))
+    async def test_enqueue_failure_returns_stable_alert_error_without_receipt(self):
+        private_error = "queue unavailable: private backend details"
+        queue = FakeQueue(RuntimeError(private_error))
         response = await asgi_request(
             create_app(
                 TEST_SETTINGS,
@@ -227,8 +265,12 @@ class AlertEndpointTest(unittest.IsolatedAsyncioTestCase):
             raise_app_exceptions=False,
         )
 
-        self.assert_error_response(response, 100999)
-        self.assertNotEqual(response.json()["code"], 100000)
+        payload = response.json()
+        self.assert_error_response(response, 114002)
+        self.assertEqual(payload["message"], "alert enqueue failed")
+        self.assertIsNone(payload["data"])
+        self.assertNotIn(private_error, str(payload))
+        self.assertEqual(queue.enqueued, [])
 
     async def test_v2_alert_route_is_absent(self):
         response = await asgi_request(

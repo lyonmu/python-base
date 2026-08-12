@@ -25,5 +25,8 @@ class AlertService:
             raise AppException(ResponseCode.ALERT_QUEUE_NOT_CONFIGURED)
         draft = self._adapters.get(envelope.source).decode(envelope)
         alert = self._normalizer.normalize(draft, envelope.request_id)
-        await self._queue.enqueue(alert)
+        try:
+            await self._queue.enqueue(alert)
+        except Exception as error:
+            raise AppException(ResponseCode.ALERT_ENQUEUE_FAILED) from error
         return alert
