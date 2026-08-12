@@ -31,8 +31,36 @@ conda run -n python-base poetry run python-base --server.host 0.0.0.0 --server.p
 ## 接口
 
 - 健康检查：`GET /health`
-- 业务接口默认前缀：`/api/v1`
+- Alert 接收：`POST {route_prefix}/v1/alerts`，`route_prefix` 默认为 `/api`
 - 所有响应统一为 `{"code": 100000, "data": ..., "message": "success"}` 结构；HTTP 状态码保持 `200`，业务结果由 `code` 表示。
+
+Alert 请求由来源标识和供应商原始载荷组成：
+
+```json
+{
+  "source": "monitor",
+  "payload": {
+    "title": "CPU",
+    "severity": "critical"
+  }
+}
+```
+
+只有 `AlertQueue.enqueue` 成功后接口才返回成功。成功响应为 HTTP `200`、业务码 `100000`，`data` 仅包含 `alert_id`，不包含 `status` 或 `accepted`：
+
+```json
+{
+  "code": 100000,
+  "data": {"alert_id": "生成的告警标识"},
+  "message": "success"
+}
+```
+
+部署方必须通过 `create_app(..., alert_dependencies=AlertDependencies(...))` 注入 `WebhookAdapterRegistry`、`AlertNormalizer` 和 `AlertQueue` 协议实现。默认依赖仅保证应用和 `/health` 可以启动，不注册供应商 adapter，也不配置 Queue；Alert 请求在 Queue 缺失时返回业务码 `114001`，来源未注册时返回 `116001`，请求校验失败返回 `100001`。enqueue 或协议实现抛出的其他异常继续由统一异常处理器映射，不会伪装成接收成功。
+
+该接口的协议边界止于 adapter 解码、Alert 规范化和入队确认。项目不提供具体 Queue、供应商 adapter、收敛实现、Channel 投递或 Record 存储，也不会在模块导入时执行外部 I/O。成功入队不表示后续分析或投递成功。
+
+`payload` 会作为 Alert 的原始载荷进入后续处理，并可能形成 raw Record。部署方负责在 adapter、日志、Queue 和 Record 实现中执行敏感字段过滤、访问控制、加密、保留期限及合规审计；基础骨架不会自动判定或清洗供应商秘密与个人数据。
 
 启动后可检查健康状态：
 

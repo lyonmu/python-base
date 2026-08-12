@@ -1,0 +1,234 @@
+import unittest
+from dataclasses import FrozenInstanceError
+
+from python_base.alerts.models import Alert
+from python_base.alerts.normalizer import AlertNormalizer
+from python_base.application import AlertDependencies, create_app
+from python_base.common.ids import IdGenerator
+from python_base.config.models import AppSettings
+from python_base.webhooks.models import AlertDraft, WebhookEnvelope
+from python_base.webhooks.registry import WebhookAdapterRegistry
+from tests.asgi import AsgiResponse, asgi_request
+
+
+TEST_SETTINGS = AppSettings(
+    app={"name": "test-service", "version": "1.2.3", "environment": "test"},
+    logging={"level": "CRITICAL", "json_output": True},
+)
+
+
+class MonitorAdapter:
+    def decode(self, envelope: WebhookEnvelope) -> AlertDraft:
+        return AlertDraft(
+            source=envelope.source,
+            title=envelope.payload["title"],
+            severity=envelope.payload["severity"],
+            payload=envelope.payload,
+        )
+
+
+class InvalidAdapter:
+    def decode(self, envelope: WebhookEnvelope) -> AlertDraft:
+        return {"source": envelope.source}  # type: ignore[return-value]
+
+
+class FakeQueue:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.enqueued: list[Alert] = []
+        self.error = error
+
+    async def enqueue(self, alert: Alert) -> None:
+        if self.error is not None:
+            raise self.error
+        self.enqueued.append(alert)
+
+    async def get(self) -> Alert:
+        raise NotImplementedError
+
+    async def acknowledge(self, alert_id: str) -> None:
+        raise NotImplementedError
+
+    async def reject(self, alert_id: str, reason: str) -> None:
+        raise NotImplementedError
+
+
+def make_alert_dependencies(
+    queue: FakeQueue | None,
+    adapter: object = MonitorAdapter(),
+) -> AlertDependencies:
+    registry = WebhookAdapterRegistry()
+    registry.register("monitor", adapter)  # type: ignore[arg-type]
+    return AlertDependencies(
+        adapters=registry,
+        normalizer=AlertNormalizer(IdGenerator()),
+        queue=queue,
+    )
+
+
+class AlertEndpointTest(unittest.IsolatedAsyncioTestCase):
+    def assert_error_response(self, response: AsgiResponse, code: int) -> None:
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["code"], code)
+
+    async def test_enqueue_success_returns_receipt_without_status(self):
+        queue = FakeQueue()
+        app = create_app(
+            TEST_SETTINGS,
+            alert_dependencies=make_alert_dependencies(queue),
+        )
+
+        response = await asgi_request(
+            app,
+            "POST",
+            "/api/v1/alerts",
+            json_body={
+                "source": "monitor",
+                "payload": {"title": "CPU", "severity": "critical"},
+            },
+            headers={"X-Request-ID": "1d6ce0a5-538a-4a7b-9909-41b90ea8629d"},
+        )
+
+        payload = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload["code"], 100000)
+        self.assertEqual(set(payload["data"]), {"alert_id"})
+        self.assertEqual(len(queue.enqueued), 1)
+        self.assertEqual(queue.enqueued[0].alert_id, payload["data"]["alert_id"])
+        self.assertEqual(
+            queue.enqueued[0].request_id,
+            "1d6ce0a5-538a-4a7b-9909-41b90ea8629d",
+        )
+
+    async def test_configured_prefix_registers_v1_alert_route(self):
+        settings = AppSettings.model_validate(
+            {**TEST_SETTINGS.model_dump(), "api": {"route_prefix": "/hooks"}}
+        )
+        response = await asgi_request(
+            create_app(
+                settings,
+                alert_dependencies=make_alert_dependencies(FakeQueue()),
+            ),
+            "POST",
+            "/hooks/v1/alerts",
+            json_body={
+                "source": "monitor",
+                "payload": {"title": "CPU", "severity": "critical"},
+            },
+        )
+
+        self.assertEqual(response.json()["code"], 100000)
+
+    async def test_default_dependencies_leave_health_available(self):
+        response = await asgi_request(create_app(TEST_SETTINGS), "GET", "/health")
+
+        self.assertEqual(
+            response.json(),
+            {
+                "code": 100000,
+                "data": {
+                    "service": "test-service",
+                    "version": "1.2.3",
+                    "healthy": True,
+                },
+                "message": "success",
+            },
+        )
+
+    async def test_missing_queue_fails_explicitly(self):
+        response = await asgi_request(
+            create_app(TEST_SETTINGS),
+            "POST",
+            "/api/v1/alerts",
+            json_body={"source": "monitor", "payload": {}},
+        )
+
+        self.assert_error_response(response, 114001)
+
+    async def test_unknown_source_uses_registry_error(self):
+        response = await asgi_request(
+            create_app(
+                TEST_SETTINGS,
+                alert_dependencies=AlertDependencies(
+                    adapters=WebhookAdapterRegistry(),
+                    normalizer=AlertNormalizer(IdGenerator()),
+                    queue=FakeQueue(),
+                ),
+            ),
+            "POST",
+            "/api/v1/alerts",
+            json_body={"source": "missing", "payload": {}},
+        )
+
+        self.assert_error_response(response, 116001)
+        self.assertEqual(response.json()["data"], {"source": "missing"})
+
+    async def test_invalid_request_uses_validation_error(self):
+        response = await asgi_request(
+            create_app(
+                TEST_SETTINGS,
+                alert_dependencies=make_alert_dependencies(FakeQueue()),
+            ),
+            "POST",
+            "/api/v1/alerts",
+            json_body={"source": "monitor"},
+        )
+
+        self.assert_error_response(response, 100001)
+
+    async def test_invalid_adapter_output_is_not_enqueued(self):
+        queue = FakeQueue()
+        response = await asgi_request(
+            create_app(
+                TEST_SETTINGS,
+                alert_dependencies=make_alert_dependencies(queue, InvalidAdapter()),
+            ),
+            "POST",
+            "/api/v1/alerts",
+            json_body={"source": "monitor", "payload": {}},
+            raise_app_exceptions=False,
+        )
+
+        self.assert_error_response(response, 100999)
+        self.assertEqual(queue.enqueued, [])
+
+    async def test_enqueue_failure_uses_unified_exception_mapping(self):
+        queue = FakeQueue(RuntimeError("queue unavailable"))
+        response = await asgi_request(
+            create_app(
+                TEST_SETTINGS,
+                alert_dependencies=make_alert_dependencies(queue),
+            ),
+            "POST",
+            "/api/v1/alerts",
+            json_body={
+                "source": "monitor",
+                "payload": {"title": "CPU", "severity": "critical"},
+            },
+            raise_app_exceptions=False,
+        )
+
+        self.assert_error_response(response, 100999)
+        self.assertNotEqual(response.json()["code"], 100000)
+
+    async def test_v2_alert_route_is_absent(self):
+        response = await asgi_request(
+            create_app(
+                TEST_SETTINGS,
+                alert_dependencies=make_alert_dependencies(FakeQueue()),
+            ),
+            "POST",
+            "/api/v2/alerts",
+            json_body={"source": "monitor", "payload": {}},
+        )
+
+        self.assert_error_response(response, 100002)
+
+    def test_alert_dependencies_are_frozen(self):
+        dependencies = make_alert_dependencies(FakeQueue())
+
+        with self.assertRaises(FrozenInstanceError):
+            dependencies.queue = None
+
+
+if __name__ == "__main__":
+    unittest.main()
