@@ -1,5 +1,6 @@
 import unittest
 from dataclasses import FrozenInstanceError
+from uuid import UUID
 
 from python_base.alerts.models import Alert
 from python_base.alerts.normalizer import AlertNormalizer
@@ -98,6 +99,25 @@ class AlertEndpointTest(unittest.IsolatedAsyncioTestCase):
             queue.enqueued[0].request_id,
             "1d6ce0a5-538a-4a7b-9909-41b90ea8629d",
         )
+
+    async def test_generated_request_id_matches_enqueued_alert_and_response(self):
+        queue = FakeQueue()
+        response = await asgi_request(
+            create_app(
+                TEST_SETTINGS,
+                alert_dependencies=make_alert_dependencies(queue),
+            ),
+            "POST",
+            "/api/v1/alerts",
+            json_body={
+                "source": "monitor",
+                "payload": {"title": "CPU", "severity": "critical"},
+            },
+        )
+
+        response_request_id = response.headers["x-request-id"]
+        self.assertEqual(queue.enqueued[0].request_id, response_request_id)
+        self.assertEqual(UUID(response_request_id).version, 4)
 
     async def test_configured_prefix_registers_v1_alert_route(self):
         settings = AppSettings.model_validate(
