@@ -5,6 +5,7 @@ from contextlib import redirect_stderr
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
+from python_base.api.handlers import unknown_exception_handler
 from python_base.api.response import ApiResponse
 from python_base.common.codes import ResponseCode
 from python_base.common.exceptions import AppException
@@ -123,6 +124,7 @@ class ApplicationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_exception_returns_only_request_id(self):
         stream = io.StringIO()
+        opaque_marker = "opaque-webhook-payload-7f3c91b2"
         settings = AppSettings(
             app=TEST_SETTINGS.app,
             logging={"level": "ERROR", "json_output": True},
@@ -132,7 +134,7 @@ class ApplicationTest(unittest.IsolatedAsyncioTestCase):
 
             @app.get("/unexpected")
             async def unexpected():
-                raise RuntimeError("database password must not leak")
+                raise RuntimeError(opaque_marker)
 
             async with app.router.lifespan_context(app):
                 response = await asgi_request(
@@ -153,9 +155,77 @@ class ApplicationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(payload["data"]), {"request_id"})
         UUID(payload["data"]["request_id"])
         self.assertEqual(event["event"], "unhandled_application_exception")
+        self.assertEqual(event["exception_type"], "RuntimeError")
+        self.assertEqual(event["path"], "/unexpected")
         self.assertEqual(event["request_id"], payload["data"]["request_id"])
         self.assertEqual(response.headers["x-request-id"], event["request_id"])
-        self.assertNotIn("database password", response.body.decode())
+        self.assertNotIn(opaque_marker, stream.getvalue())
+        self.assertNotIn("exception", event)
+        self.assertGreater(len(event["stack_frames"]), 0)
+        for frame in event["stack_frames"]:
+            self.assertEqual(set(frame), {"filename", "function", "lineno"})
+            self.assertIsInstance(frame["filename"], str)
+            self.assertIsInstance(frame["function"], str)
+            self.assertIsInstance(frame["lineno"], int)
+
+    async def test_unknown_exception_without_traceback_logs_empty_frames(self):
+        stream = io.StringIO()
+        marker = "opaque-unraised-error-c4e80d19"
+        request = Mock()
+        request.state.request_id = "550e8400-e29b-41d4-a716-446655440000"
+        request.url.path = "/direct-handler"
+
+        with redirect_stderr(stream):
+            app = create_app(
+                AppSettings(
+                    app=TEST_SETTINGS.app,
+                    logging={"level": "ERROR", "json_output": True},
+                )
+            )
+            async with app.router.lifespan_context(app):
+                response = await unknown_exception_handler(
+                    request,
+                    RuntimeError(marker),
+                )
+
+        event = json.loads(stream.getvalue())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.body)["code"], 100999)
+        self.assertEqual(event["exception_type"], "RuntimeError")
+        self.assertEqual(event["stack_frames"], [])
+        self.assertNotIn(marker, stream.getvalue())
+
+    async def test_unknown_exception_chain_logs_frames_without_messages(self):
+        stream = io.StringIO()
+        inner_marker = "opaque-inner-payload-98e3d61a"
+        outer_marker = "opaque-outer-payload-416bc90f"
+        request = Mock()
+        request.state.request_id = "550e8400-e29b-41d4-a716-446655440000"
+        request.url.path = "/direct-handler"
+
+        try:
+            try:
+                raise ValueError(inner_marker)
+            except ValueError as error:
+                raise RuntimeError(outer_marker) from error
+        except RuntimeError as error:
+            chained_error = error
+
+        with redirect_stderr(stream):
+            app = create_app(
+                AppSettings(
+                    app=TEST_SETTINGS.app,
+                    logging={"level": "ERROR", "json_output": True},
+                )
+            )
+            async with app.router.lifespan_context(app):
+                await unknown_exception_handler(request, chained_error)
+
+        event = json.loads(stream.getvalue())
+        self.assertEqual(event["exception_type"], "RuntimeError")
+        self.assertGreaterEqual(len(event["stack_frames"]), 2)
+        self.assertNotIn(inner_marker, stream.getvalue())
+        self.assertNotIn(outer_marker, stream.getvalue())
 
     async def test_v1_uses_configured_prefix_and_v2_is_absent(self):
         existing_routes = list(v1_router.routes)

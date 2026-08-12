@@ -1,4 +1,5 @@
 from typing import Any
+from traceback import walk_tb
 
 from fastapi import Request
 from fastapi.encoders import jsonable_encoder
@@ -76,12 +77,31 @@ async def unknown_exception_handler(
     error: Exception,
 ) -> JSONResponse:
     request_id = request.state.request_id
+    stack_frames = []
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        stack_frames.extend(
+            {
+                "filename": frame.f_code.co_filename,
+                "function": frame.f_code.co_name,
+                "lineno": lineno,
+            }
+            for frame, lineno in walk_tb(current.__traceback__)
+        )
+        current = (
+            current.__cause__
+            if current.__cause__ is not None
+            else current.__context__
+        )
     # 中间件与异常处理器可能处于不同 task，显式传递响应所用 ID 最可靠。
     log.error(
         "unhandled_application_exception",
         path=request.url.path,
         request_id=request_id,
-        exc_info=error,
+        exception_type=type(error).__name__,
+        stack_frames=stack_frames,
     )
     return _failure_response(
         ResponseCode.INTERNAL_ERROR,

@@ -19,14 +19,16 @@ logging:
 环境变量使用 `PYTHON_BASE_` 前缀和双下划线表示嵌套字段：
 
 ```bash
-PYTHON_BASE_SERVER__PORT=9000 conda run -n python-base poetry run python-base
+PYTHON_BASE_SERVER__PORT=9000 poetry run python-base
 ```
 
 CLI 参数使用点号访问嵌套字段：
 
 ```bash
-conda run -n python-base poetry run python-base --server.host 0.0.0.0 --server.port 9000 --logging.level INFO
+poetry run python-base --server.host 0.0.0.0 --server.port 9000 --logging.level INFO
 ```
+
+如使用 Conda，可先激活所需环境，再执行上述 Poetry 命令。
 
 ## 接口
 
