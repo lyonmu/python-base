@@ -48,10 +48,22 @@ class AgentFactory:
         self._builder = builder
 
     def create(self, name: str) -> AgentRuntime:
+        """解析 Agent 及 Skill 引用的全部能力后创建运行时。"""
         spec = self._agents.get(name)
+        skills = tuple(self._skills.resolve(spec.skill_names))
+        tool_names = tuple(
+            dict.fromkeys(
+                (*spec.tool_names, *(name for skill in skills for name in skill.tool_names))
+            )
+        )
+        mcp_names = tuple(
+            dict.fromkeys(
+                (*spec.mcp_names, *(name for skill in skills for name in skill.mcp_names))
+            )
+        )
         capabilities = ResolvedCapabilities(
-            tools=tuple(self._tools.resolve(spec.tool_names)),
-            mcps=tuple(self._mcps.resolve(spec.mcp_names)),
-            skills=tuple(self._skills.resolve(spec.skill_names)),
+            tools=tuple(self._tools.resolve(tool_names)),
+            mcps=tuple(self._mcps.resolve(mcp_names)),
+            skills=skills,
         )
         return self._builder(spec, capabilities)

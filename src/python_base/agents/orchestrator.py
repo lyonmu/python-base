@@ -5,10 +5,13 @@ from structlog.contextvars import bound_contextvars
 
 from python_base.agents.factory import AgentFactory
 from python_base.agents.models import AgentEventHandler, AgentResult, AgentTask
+from python_base.common.codes import ResponseCode
+from python_base.common.exceptions import AppException
 from python_base.common.ids import IdGenerator
+from python_base.common.logging import log
 
 
-class AgentResultIdentityError(RuntimeError):
+class AgentResultIdentityError(AppException):
     """表示 Agent 运行时返回了不属于当前委派任务的结果。"""
 
     def __init__(
@@ -23,11 +26,7 @@ class AgentResultIdentityError(RuntimeError):
         self.agent_name = agent_name
         self.actual_task_id = actual_task_id
         self.actual_agent_name = actual_agent_name
-        super().__init__(
-            "agent runtime returned mismatched result identity: "
-            f"expected task_id={task_id!r}, agent_name={agent_name!r}; "
-            f"got task_id={actual_task_id!r}, agent_name={actual_agent_name!r}"
-        )
+        super().__init__(ResponseCode.AGENT_RESULT_IDENTITY_MISMATCH)
 
 
 class AgentOrchestrator:
@@ -39,6 +38,8 @@ class AgentOrchestrator:
         ids: IdGenerator,
         max_concurrency: int,
     ) -> None:
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be at least 1")
         self._factory = factory
         self._ids = ids
         self._semaphore = asyncio.Semaphore(max_concurrency)
@@ -63,14 +64,24 @@ class AgentOrchestrator:
         async with self._semaphore:
             # 获得许可后才创建并运行，避免排队任务提前占用模型连接。
             runtime = self._factory.create(agent_name)
-            with bound_contextvars(
+            log_context = dict(
                 task_id=task.task_id,
                 agent_id=agent_name,
                 parent_agent_id=parent_agent_id,
-            ):
+            )
+            if request_id is not None:
+                log_context["request_id"] = request_id
+            with bound_contextvars(**log_context):
                 result = await runtime.run(task, event_handler)
 
         if result.task_id != task.task_id or result.agent_name != agent_name:
+            log.error(
+                "agent_result_identity_mismatch",
+                expected_task_id=task.task_id,
+                expected_agent_name=agent_name,
+                actual_task_id=result.task_id,
+                actual_agent_name=result.agent_name,
+            )
             raise AgentResultIdentityError(
                 task_id=task.task_id,
                 agent_name=agent_name,

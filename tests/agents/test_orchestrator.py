@@ -18,6 +18,8 @@ from python_base.agents.orchestrator import (
     AgentOrchestrator,
     AgentResultIdentityError,
 )
+from python_base.common.codes import ResponseCode
+from python_base.common.exceptions import AppException
 from python_base.common.ids import IdGenerator
 
 
@@ -79,12 +81,47 @@ class RecordingFactory:
         return runtime
 
 
+class RaisingRuntime:
+    async def run(
+        self,
+        task: AgentTask,
+        event_handler: AgentEventHandler | None = None,
+    ) -> AgentResult:
+        raise RuntimeError("runtime failed")
+
+
+class FailOnceFactory(RecordingFactory):
+    def __init__(self, *, fail_create: bool = False, fail_run: bool = False) -> None:
+        super().__init__(RecordingRuntime)
+        self.fail_create = fail_create
+        self.fail_run = fail_run
+
+    def create(self, name: str) -> RecordingRuntime:
+        if self.fail_create:
+            self.fail_create = False
+            raise RuntimeError("factory failed")
+        if self.fail_run:
+            self.fail_run = False
+            return RaisingRuntime()
+        return super().create(name)
+
+
 class AgentOrchestratorTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         clear_contextvars()
 
     def tearDown(self) -> None:
         clear_contextvars()
+
+    def test_rejects_non_positive_max_concurrency(self):
+        factory = RecordingFactory(RecordingRuntime)
+
+        for max_concurrency in (0, -1):
+            with self.subTest(max_concurrency=max_concurrency):
+                with self.assertRaisesRegex(
+                    ValueError, "max_concurrency must be at least 1"
+                ):
+                    AgentOrchestrator(factory, IdGenerator(), max_concurrency)
 
     async def test_dispatch_creates_unique_uuid4_tasks_and_propagates_context(self):
         factory = RecordingFactory(RecordingRuntime)
@@ -150,7 +187,7 @@ class AgentOrchestratorTest(unittest.IsolatedAsyncioTestCase):
     async def test_dispatch_binds_runtime_log_context_and_restores_outer_context(self):
         factory = RecordingFactory(RecordingRuntime)
         orchestrator = AgentOrchestrator(factory, IdGenerator(), max_concurrency=1)
-        bind_contextvars(trace="outer")
+        bind_contextvars(trace="outer", request_id="outer-request")
 
         result = await orchestrator.dispatch(
             "analyzer",
@@ -164,7 +201,25 @@ class AgentOrchestratorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime_context["agent_id"], "analyzer")
         self.assertEqual(runtime_context["parent_agent_id"], "coordinator")
         self.assertEqual(runtime_context["trace"], "outer")
-        self.assertEqual(get_contextvars(), {"trace": "outer"})
+        self.assertEqual(runtime_context["request_id"], "outer-request")
+        self.assertEqual(
+            get_contextvars(),
+            {"trace": "outer", "request_id": "outer-request"},
+        )
+
+    async def test_dispatch_binds_explicit_request_id_and_restores_outer_value(self):
+        factory = RecordingFactory(RecordingRuntime)
+        orchestrator = AgentOrchestrator(factory, IdGenerator(), max_concurrency=1)
+        bind_contextvars(request_id="outer-request")
+
+        await orchestrator.dispatch(
+            "analyzer", "Analyze alert", {}, request_id="task-request"
+        )
+
+        self.assertEqual(
+            factory.runtimes[0].log_contexts[0]["request_id"], "task-request"
+        )
+        self.assertEqual(get_contextvars(), {"request_id": "outer-request"})
 
     async def test_dispatch_rejects_mismatched_result_task_id(self):
         factory = RecordingFactory(
@@ -177,6 +232,13 @@ class AgentOrchestratorTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(caught.exception.agent_name, "analyzer")
         self.assertEqual(caught.exception.actual_task_id, "wrong-task")
+        self.assertIsInstance(caught.exception, AppException)
+        self.assertIs(
+            caught.exception.response_code,
+            ResponseCode.AGENT_RESULT_IDENTITY_MISMATCH,
+        )
+        self.assertEqual(caught.exception.response_code.code, 110003)
+        self.assertIsNone(caught.exception.data)
 
     async def test_dispatch_rejects_mismatched_result_agent_name(self):
         factory = RecordingFactory(lambda name: RecordingRuntime("reporter"))
@@ -187,6 +249,84 @@ class AgentOrchestratorTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(caught.exception.agent_name, "analyzer")
         self.assertEqual(caught.exception.actual_agent_name, "reporter")
+
+    async def test_factory_error_releases_semaphore_and_restores_context(self):
+        factory = FailOnceFactory(fail_create=True)
+        orchestrator = AgentOrchestrator(factory, IdGenerator(), max_concurrency=1)
+        bind_contextvars(request_id="outer-request")
+
+        with self.assertRaisesRegex(RuntimeError, "factory failed"):
+            await orchestrator.dispatch("analyzer", "Fail", {})
+
+        self.assertEqual(get_contextvars(), {"request_id": "outer-request"})
+        result = await asyncio.wait_for(
+            orchestrator.dispatch("analyzer", "Retry", {}), timeout=1
+        )
+        self.assertEqual(result.agent_name, "analyzer")
+
+    async def test_runtime_error_releases_semaphore_and_restores_context(self):
+        factory = FailOnceFactory(fail_run=True)
+        orchestrator = AgentOrchestrator(factory, IdGenerator(), max_concurrency=1)
+        bind_contextvars(request_id="outer-request")
+
+        with self.assertRaisesRegex(RuntimeError, "runtime failed"):
+            await orchestrator.dispatch("analyzer", "Fail", {})
+
+        self.assertEqual(get_contextvars(), {"request_id": "outer-request"})
+        result = await asyncio.wait_for(
+            orchestrator.dispatch("analyzer", "Retry", {}), timeout=1
+        )
+        self.assertEqual(result.agent_name, "analyzer")
+
+    async def test_cancelling_running_dispatch_releases_semaphore_and_context(self):
+        gate = asyncio.Event()
+        activity = {"active": 0, "maximum": 0, "started": 0}
+        factory = RecordingFactory(
+            lambda name: RecordingRuntime(name, gate=gate, activity=activity)
+        )
+        orchestrator = AgentOrchestrator(factory, IdGenerator(), max_concurrency=1)
+        pending = asyncio.create_task(
+            orchestrator.dispatch("analyzer", "Cancel", {}, request_id="task-request")
+        )
+        while activity["started"] < 1:
+            await asyncio.sleep(0)
+
+        pending.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await pending
+
+        self.assertEqual(activity["active"], 0)
+        self.assertEqual(get_contextvars(), {})
+        gate.set()
+        result = await asyncio.wait_for(
+            orchestrator.dispatch("analyzer", "Retry", {}), timeout=1
+        )
+        self.assertEqual(result.agent_name, "analyzer")
+
+    async def test_cancelling_waiting_dispatch_does_not_consume_next_permit(self):
+        gate = asyncio.Event()
+        activity = {"active": 0, "maximum": 0, "started": 0}
+        factory = RecordingFactory(
+            lambda name: RecordingRuntime(name, gate=gate, activity=activity)
+        )
+        orchestrator = AgentOrchestrator(factory, IdGenerator(), max_concurrency=1)
+        running = asyncio.create_task(orchestrator.dispatch("analyzer", "Run", {}))
+        while activity["started"] < 1:
+            await asyncio.sleep(0)
+        waiting = asyncio.create_task(orchestrator.dispatch("analyzer", "Wait", {}))
+        await asyncio.sleep(0)
+
+        waiting.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiting
+        self.assertEqual(len(factory.created_names), 1)
+
+        gate.set()
+        await running
+        result = await asyncio.wait_for(
+            orchestrator.dispatch("analyzer", "Next", {}), timeout=1
+        )
+        self.assertEqual(result.agent_name, "analyzer")
 
 
 if __name__ == "__main__":

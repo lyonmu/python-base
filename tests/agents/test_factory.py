@@ -78,6 +78,9 @@ def make_agent(
 def make_factory(
     spec: AgentSpec,
     builder: RecordingBuilder,
+    *,
+    analyze_tool_names: tuple[str, ...] = ("summarize", "extract"),
+    analyze_mcp_names: tuple[str, ...] = ("storage", "metrics"),
 ) -> AgentFactory:
     agents = AgentRegistry()
     agents.register(spec)
@@ -87,17 +90,33 @@ def make_factory(
         ToolSpec("summarize", "Summarize", EmptyInput, fake_tool_handler)
     )
     tools.register(ToolSpec("lookup", "Look up", EmptyInput, fake_tool_handler))
+    tools.register(ToolSpec("extract", "Extract", EmptyInput, fake_tool_handler))
+    tools.register(ToolSpec("publish", "Publish", EmptyInput, fake_tool_handler))
 
     mcps = MCPRegistry()
     mcps.register(MCPServerSpec(name="storage", endpoint="memory://storage"))
     mcps.register(MCPServerSpec(name="search", endpoint="memory://search"))
+    mcps.register(MCPServerSpec(name="metrics", endpoint="memory://metrics"))
+    mcps.register(MCPServerSpec(name="archive", endpoint="memory://archive"))
 
     skills = SkillRegistry()
     skills.register(
-        SkillSpec(name="report", description="Report", instructions="Report")
+        SkillSpec(
+            name="report",
+            description="Report",
+            instructions="Report",
+            tool_names=("extract", "publish"),
+            mcp_names=("metrics", "archive"),
+        )
     )
     skills.register(
-        SkillSpec(name="analyze", description="Analyze", instructions="Analyze")
+        SkillSpec(
+            name="analyze",
+            description="Analyze",
+            instructions="Analyze",
+            tool_names=analyze_tool_names,
+            mcp_names=analyze_mcp_names,
+        )
     )
 
     return AgentFactory(agents, tools, mcps, skills, builder)
@@ -119,7 +138,7 @@ class ResolvedCapabilitiesTest(unittest.TestCase):
 
 
 class AgentFactoryTest(unittest.TestCase):
-    def test_create_resolves_every_capability_in_agent_spec_order(self):
+    def test_create_resolves_direct_then_skill_capabilities_with_first_seen_dedup(self):
         spec = make_agent()
         builder = RecordingBuilder()
         factory = make_factory(spec, builder)
@@ -132,11 +151,11 @@ class AgentFactoryTest(unittest.TestCase):
         self.assertIs(built_spec, spec)
         self.assertEqual(
             tuple(item.name for item in capabilities.tools),
-            ("lookup", "summarize"),
+            ("lookup", "summarize", "extract", "publish"),
         )
         self.assertEqual(
             tuple(item.name for item in capabilities.mcps),
-            ("search", "storage"),
+            ("search", "storage", "metrics", "archive"),
         )
         self.assertEqual(
             tuple(item.name for item in capabilities.skills),
@@ -154,6 +173,22 @@ class AgentFactoryTest(unittest.TestCase):
             with self.subTest(references=references):
                 builder = RecordingBuilder()
                 factory = make_factory(make_agent(**references), builder)
+
+                with self.assertRaises(AppException):
+                    factory.create("coordinator")
+
+                self.assertEqual(builder.calls, [])
+
+    def test_missing_skill_capability_fails_before_builder_invocation(self):
+        missing_references = (
+            {"analyze_tool_names": ("missing",)},
+            {"analyze_mcp_names": ("missing",)},
+        )
+
+        for references in missing_references:
+            with self.subTest(references=references):
+                builder = RecordingBuilder()
+                factory = make_factory(make_agent(), builder, **references)
 
                 with self.assertRaises(AppException):
                     factory.create("coordinator")
