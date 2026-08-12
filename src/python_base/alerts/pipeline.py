@@ -1,10 +1,11 @@
 import asyncio
 
+from python_base.agents.models import AgentResult
 from python_base.agents.orchestrator import AgentOrchestrator
 from python_base.alerts.convergence import AlertConverger
 from python_base.alerts.models import Alert, AlertAnalysis, AlertProcessingResult
 from python_base.channels.dispatcher import ChannelDispatcher
-from python_base.channels.models import ChannelMessage
+from python_base.channels.models import ChannelMessage, DeliveryResult
 from python_base.channels.routing import ChannelRouter
 from python_base.common.ids import IdGenerator
 from python_base.common.logging import log
@@ -52,18 +53,28 @@ class AlertPipeline:
         record = collector.build(alert.alert_id, result)
         message = ChannelMessage(alert_id=alert.alert_id, analysis=result.content)
 
-        # 路由失败时两个后处理分支均未启动，由调用方按处理异常处置。
-        channel_names = await self._router.route(alert, result)
-        deliveries_task = asyncio.create_task(
-            self._dispatcher.dispatch(channel_names, message)
+        # Channel 与 Record 独立收敛，任一 Channel 分支异常都不截断 Record。
+        channel_result, _ = await asyncio.gather(
+            self._dispatch_channels(alert, result, message),
+            self._submit_record(record),
+            return_exceptions=True,
         )
-        record_task = asyncio.create_task(self._submit_record(record))
-        deliveries, _ = await asyncio.gather(deliveries_task, record_task)
+        if isinstance(channel_result, BaseException):
+            raise channel_result
         return AlertAnalysis(
             alert=alert,
             agent_result=result,
-            deliveries=deliveries,
+            deliveries=channel_result,
         )
+
+    async def _dispatch_channels(
+        self,
+        alert: Alert,
+        result: AgentResult,
+        message: ChannelMessage,
+    ) -> tuple[DeliveryResult, ...]:
+        channel_names = await self._router.route(alert, result)
+        return await self._dispatcher.dispatch(channel_names, message)
 
     async def _submit_record(self, record: AnalysisRecord) -> None:
         if self._record_sink is None:

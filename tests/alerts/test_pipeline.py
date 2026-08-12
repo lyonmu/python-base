@@ -100,11 +100,13 @@ class RecordingSink:
         started: asyncio.Event | None = None,
         release: asyncio.Event | None = None,
         error: Exception | None = None,
+        completed: asyncio.Event | None = None,
     ) -> None:
         self.calls = calls
         self.started = started
         self.release = release
         self.error = error
+        self.completed = completed
         self.records = []
 
     async def submit(self, record) -> None:
@@ -116,6 +118,8 @@ class RecordingSink:
             await self.release.wait()
         if self.error is not None:
             raise self.error
+        if self.completed is not None:
+            self.completed.set()
 
 
 class RecordingDispatcher:
@@ -124,10 +128,12 @@ class RecordingDispatcher:
         calls: list[str],
         started: asyncio.Event | None = None,
         release: asyncio.Event | None = None,
+        error: Exception | None = None,
     ) -> None:
         self.calls = calls
         self.started = started
         self.release = release
+        self.error = error
 
     async def dispatch(
         self, names: tuple[str, ...], message: ChannelMessage
@@ -137,6 +143,8 @@ class RecordingDispatcher:
             self.started.set()
         if self.release is not None:
             await self.release.wait()
+        if self.error is not None:
+            raise self.error
         return (DeliveryResult(channel_name=names[0], success=True),)
 
 
@@ -258,21 +266,53 @@ class AlertPipelineTest(unittest.IsolatedAsyncioTestCase):
             (DeliveryResult(channel_name="ops", success=False, error="delivery failed"),),
         )
 
-    async def test_route_failure_does_not_submit_record(self):
+    async def test_route_failure_submits_record_before_propagating(self):
         calls: list[str] = []
         sink = RecordingSink(calls)
+        error = RuntimeError("route failed")
         pipeline = self.make_pipeline(
             (make_alert(),),
             calls,
-            router=FakeRouter(calls, RuntimeError("route failed")),
+            router=FakeRouter(calls, error),
             sink=sink,
         )
 
-        with self.assertRaisesRegex(RuntimeError, "route failed"):
+        with self.assertRaises(RuntimeError) as raised:
             await pipeline.process(make_alert())
 
-        self.assertEqual(sink.records, [])
-        self.assertNotIn("record:alert-1", calls)
+        self.assertIs(raised.exception, error)
+        self.assertEqual(len(sink.records), 1)
+        self.assertIn("record:alert-1", calls)
+
+    async def test_dispatcher_failure_waits_for_record_before_propagating(self):
+        calls: list[str] = []
+        record_started = asyncio.Event()
+        release_record = asyncio.Event()
+        record_completed = asyncio.Event()
+        error = RuntimeError("dispatcher failed")
+        pipeline = self.make_pipeline(
+            (make_alert(),),
+            calls,
+            dispatcher=RecordingDispatcher(calls, error=error),
+            sink=RecordingSink(
+                calls,
+                started=record_started,
+                release=release_record,
+                completed=record_completed,
+            ),
+        )
+
+        processing = asyncio.create_task(pipeline.process(make_alert()))
+        await asyncio.wait_for(record_started.wait(), timeout=1)
+        await asyncio.sleep(0)
+        self.assertFalse(processing.done())
+        release_record.set()
+
+        with self.assertRaises(RuntimeError) as raised:
+            await processing
+
+        self.assertIs(raised.exception, error)
+        self.assertTrue(record_completed.is_set())
 
     async def test_no_sink_returns_without_logging_or_fake_persistence(self):
         calls: list[str] = []
