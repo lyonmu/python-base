@@ -23,3 +23,6 @@ def main(cli_args: Sequence[str] | None = None) -> None:
         log_level=settings.logging.level.lower(),
         log_config=None,
     )
+
+if __name__ == "__main__":
+    main()
