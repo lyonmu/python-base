@@ -99,7 +99,7 @@ class RecordingSink:
         calls: list[str],
         started: asyncio.Event | None = None,
         release: asyncio.Event | None = None,
-        error: Exception | None = None,
+        error: BaseException | None = None,
         completed: asyncio.Event | None = None,
     ) -> None:
         self.calls = calls
@@ -313,6 +313,30 @@ class AlertPipelineTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIs(raised.exception, error)
         self.assertTrue(record_completed.is_set())
+
+    async def test_record_cancellation_is_propagated(self):
+        calls: list[str] = []
+        pipeline = self.make_pipeline(
+            (make_alert(),),
+            calls,
+            sink=RecordingSink(calls, error=asyncio.CancelledError()),
+        )
+
+        with self.assertRaises(asyncio.CancelledError):
+            await pipeline.process(make_alert())
+
+    async def test_record_cancellation_takes_priority_over_channel_failure(self):
+        calls: list[str] = []
+        channel_error = RuntimeError("dispatcher failed")
+        pipeline = self.make_pipeline(
+            (make_alert(),),
+            calls,
+            dispatcher=RecordingDispatcher(calls, error=channel_error),
+            sink=RecordingSink(calls, error=asyncio.CancelledError()),
+        )
+
+        with self.assertRaises(asyncio.CancelledError):
+            await pipeline.process(make_alert())
 
     async def test_no_sink_returns_without_logging_or_fake_persistence(self):
         calls: list[str] = []

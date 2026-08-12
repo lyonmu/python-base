@@ -54,11 +54,13 @@ class AlertPipeline:
         message = ChannelMessage(alert_id=alert.alert_id, analysis=result.content)
 
         # Channel 与 Record 独立收敛，任一 Channel 分支异常都不截断 Record。
-        channel_result, _ = await asyncio.gather(
+        channel_result, record_result = await asyncio.gather(
             self._dispatch_channels(alert, result, message),
             self._submit_record(record),
             return_exceptions=True,
         )
+        if isinstance(record_result, BaseException):
+            raise record_result
         if isinstance(channel_result, BaseException):
             raise channel_result
         return AlertAnalysis(
