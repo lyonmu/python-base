@@ -75,6 +75,10 @@ class ResponseContractTest(unittest.TestCase):
             "ALERT_QUEUE_NOT_CONFIGURED": (114001, "alert queue not configured"),
             "CHANNEL_NOT_FOUND": (115001, "channel not found"),
             "WEBHOOK_SOURCE_NOT_FOUND": (116001, "webhook source not found"),
+            "WEBHOOK_SOURCE_ALREADY_REGISTERED": (
+                116002,
+                "webhook source already registered",
+            ),
             "RECORD_SUBMIT_FAILED": (117001, "record submit failed"),
         }
 
